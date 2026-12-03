@@ -1,0 +1,23 @@
+[package]
+name = "frp-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "frp 客户端图形界面"
+
+[[bin]]
+name = "frp-gui"
+path = "src/main.rs"
+
+[dependencies]
+frpc-ctl = { path = "../frpc-ctl" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

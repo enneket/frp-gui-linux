@@ -1,0 +1,11 @@
+#!/bin/sh
+# 卸载时清理应用自建的 systemd --user 单元。
+# 单元在每个用户的 ~/.config/systemd/user/ 下，这里只处理 root 能触达的部分；
+# 普通用户的残留由应用内的「开机自启」开关自行清理。
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "upgrade" ]; then
+    systemctl --user daemon-reload 2>/dev/null || true
+fi
+
+exit 0

@@ -1,0 +1,747 @@
+//! 应用状态（渲染用）与运行时控制器（副作用）。
+
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context, Result};
+use frpc_ctl::admin::{AdminClient, ProxyStatus};
+use frpc_ctl::binary::{BinaryManager, FRP_VERSION};
+use frpc_ctl::config::{self, FrpcConfig};
+use frpc_ctl::credentials::{random_admin_password, Credentials};
+use frpc_ctl::logs::{LogBuffer, LogHub};
+use frpc_ctl::model::{AppConfig, ProxyType, ServerInstance, Tunnel};
+use frpc_ctl::paths;
+use frpc_ctl::process::{FrpcProcess, ProcessState};
+use frpc_ctl::store::{StoreClient, StoreFile};
+use rune::credentials::Credentials as Keyring;
+use rune::TextEdit;
+
+/// 左侧导航的四个页面。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Overview,
+    Servers,
+    Tunnels,
+    Logs,
+}
+
+/// 连接状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnState {
+    Stopped,
+    Starting,
+    Connected,
+    Reconnecting,
+    Failed(String),
+}
+
+impl ConnState {
+    pub fn label(&self) -> String {
+        match self {
+            ConnState::Stopped => "未启动".to_string(),
+            ConnState::Starting => "连接中".to_string(),
+            ConnState::Connected => "已连接".to_string(),
+            ConnState::Reconnecting => "重连中".to_string(),
+            ConnState::Failed(e) => format!("失败：{e}"),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(
+            self,
+            ConnState::Starting | ConnState::Connected | ConnState::Reconnecting
+        )
+    }
+}
+
+/// 一台 frps 服务器在界面上的呈现。
+#[derive(Clone, Debug)]
+pub struct ServerView {
+    pub instance: ServerInstance,
+    pub conn: ConnState,
+    pub statuses: Vec<ProxyStatus>,
+}
+
+/// 新增/编辑服务器的表单。
+pub struct ServerForm {
+    pub name: TextEdit,
+    pub addr: TextEdit,
+    pub port: TextEdit,
+    pub token: TextEdit,
+    pub protocol: TextEdit,
+    pub tls: bool,
+}
+
+impl Default for ServerForm {
+    fn default() -> Self {
+        Self {
+            name: TextEdit::default(),
+            addr: TextEdit::default(),
+            port: TextEdit::default(),
+            token: TextEdit::default(),
+            protocol: TextEdit::default(),
+            tls: true,
+        }
+    }
+}
+
+/// 新增/编辑隧道的表单。
+pub struct TunnelForm {
+    pub name: TextEdit,
+    pub kind: ProxyType,
+    pub local_ip: TextEdit,
+    pub local_port: TextEdit,
+    pub remote_port: TextEdit,
+    pub subdomain: TextEdit,
+    pub secret: TextEdit,
+}
+
+impl Default for TunnelForm {
+    fn default() -> Self {
+        Self {
+            name: TextEdit::default(),
+            kind: ProxyType::Tcp,
+            local_ip: TextEdit::default(),
+            local_port: TextEdit::default(),
+            remote_port: TextEdit::default(),
+            subdomain: TextEdit::default(),
+            secret: TextEdit::default(),
+        }
+    }
+}
+
+/// 界面状态。
+pub struct AppState {
+    pub tab: Tab,
+    pub servers: Vec<ServerView>,
+    pub logs: Vec<String>,
+    pub notice: Option<String>,
+    pub server_form: ServerForm,
+    pub tunnel_form: TunnelForm,
+    pub show_server_form: bool,
+    pub show_tunnel_form: bool,
+    pub selected: Option<String>,
+    /// 是否已安装开机自启单元。
+    pub autostart: bool,
+    /// 无头截图的演示状态：置位后不再被运行时同步覆盖。
+    pub demo: bool,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Overview,
+            servers: Vec::new(),
+            logs: Vec::new(),
+            notice: None,
+            server_form: ServerForm::default(),
+            tunnel_form: TunnelForm::default(),
+            show_server_form: false,
+            show_tunnel_form: false,
+            selected: None,
+            autostart: autostart_enabled(),
+            demo: false,
+        }
+    }
+}
+
+impl AppState {
+    /// 当前选中的服务器（未显式选中时取第一台）。
+    pub fn current(&self) -> Option<&ServerView> {
+        match &self.selected {
+            Some(id) => self.servers.iter().find(|s| &s.instance.id == id),
+            None => self.servers.first(),
+        }
+    }
+
+    /// 当前选中服务器的隧道列表。
+    #[allow(dead_code)]
+    pub fn current_tunnels(&self) -> Vec<&frpc_ctl::model::Tunnel> {
+        match self.current() {
+            Some(v) => v.instance.tunnels.iter().collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
+/// 全局运行时：进程、admin 客户端、日志订阅等副作用都挂在这里。
+pub struct Runtime {
+    pub app: AppConfig,
+    pub creds: Credentials,
+    /// 系统钥匙串；不可用时降级到 0600 文件。
+    pub keyring: Option<Keyring>,
+    pub proc: Option<FrpcProcess>,
+    pub admin: Option<AdminClient>,
+    pub store: Option<StoreClient>,
+    pub log_rx: Option<Receiver<String>>,
+    pub buffer: Arc<Mutex<LogBuffer>>,
+    pub admin_password: String,
+    pub active_server: Option<String>,
+    /// admin 接口最近一次是否应答成功——用来区分「进程活着」和「真连上了」。
+    pub admin_ok: bool,
+    pub last_poll: Instant,
+    pub restart_at: Option<Instant>,
+    pub backoff_secs: u32,
+}
+
+impl Runtime {
+    fn new() -> Self {
+        let app = frpc_ctl::model::load_app_config();
+        let creds = Credentials::load(&paths::credentials_path()).unwrap_or_default();
+        let keyring = {
+            let k = Keyring::system();
+            if k.is_persistent() {
+                Some(k)
+            } else {
+                None
+            }
+        };
+        Self {
+            app,
+            creds,
+            keyring,
+            proc: None,
+            admin: None,
+            store: None,
+            log_rx: None,
+            buffer: Arc::new(Mutex::new(LogBuffer::new(5000))),
+            admin_password: random_admin_password(),
+            active_server: None,
+            admin_ok: false,
+            last_poll: Instant::now() - Duration::from_secs(10),
+            restart_at: None,
+            backoff_secs: 1,
+        }
+    }
+
+    /// 读取某台服务器的 token：优先系统钥匙串，其次 0600 文件。
+    pub fn token_for(&self, server_id: &str) -> Option<String> {
+        if let Some(k) = &self.keyring {
+            if let Ok(Some(c)) = k.read(&format!("frp-gui/{server_id}")) {
+                return Some(String::from_utf8_lossy(c.secret()).to_string());
+            }
+        }
+        self.creds.get(server_id).map(str::to_string)
+    }
+
+    /// 写入某台服务器的 token。
+    pub fn set_token(&mut self, server_id: &str, token: &str) {
+        if token.is_empty() {
+            if let Some(k) = &self.keyring {
+                let _ = k.delete(&format!("frp-gui/{server_id}"));
+            }
+            self.creds.remove(server_id);
+            let _ = self.creds.save(&paths::credentials_path());
+            return;
+        }
+        if let Some(k) = &self.keyring {
+            if k
+                .write(&format!("frp-gui/{server_id}"), server_id, token.as_bytes())
+                .is_ok()
+            {
+                return;
+            }
+        }
+        self.creds.set(server_id, token);
+        let _ = self.creds.save(&paths::credentials_path());
+    }
+
+    /// 当前运行中的服务器实例。
+    #[allow(dead_code)]
+    pub fn active_instance(&self) -> Option<&ServerInstance> {
+        let id = self.active_server.as_ref()?;
+        self.app.servers.iter().find(|s| &s.id == id)
+    }
+
+    /// 找到可用的 frpc 二进制：已下载的优先，其次系统 PATH。
+    fn ensure_binary(&self) -> Result<PathBuf> {
+        let mgr = BinaryManager::new(paths::binary_root());
+        if let Some(p) = mgr.cached(FRP_VERSION) {
+            return Ok(p);
+        }
+        if let Some(p) = mgr.find_system() {
+            return Ok(p);
+        }
+        mgr.download(FRP_VERSION)
+            .with_context(|| format!("下载 frpc v{FRP_VERSION} 失败"))
+    }
+
+    /// 启动指定服务器的 frpc。
+    pub fn start(&mut self, server_id: &str) -> Result<()> {
+        let instance = self
+            .app
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("找不到服务器 {server_id}"))?;
+
+        let binary = self.ensure_binary()?;
+        let token = self.token_for(server_id);
+
+        let dir = paths::server_dir(server_id);
+        std::fs::create_dir_all(&dir)?;
+        let cfg_path = paths::server_config_path(server_id);
+        let store_path = paths::server_store_path(server_id);
+
+        let text = config::render(&FrpcConfig {
+            server: &instance,
+            token: token.as_deref(),
+            admin_password: &self.admin_password,
+            store_path: &store_path,
+            static_proxies: &[],
+        });
+        config::write_atomic(&cfg_path, text.as_bytes(), 0o600)?;
+
+        let buffer = Arc::new(Mutex::new(LogBuffer::new(5000)));
+        let hub = LogHub::new();
+        let rx = hub.subscribe();
+
+        // 先清掉上次可能残留的 frpc（GUI 被强杀时会留下孤儿，占着 admin 端口）。
+        if let Err(e) = frpc_ctl::process::kill_stale(&cfg_path) {
+            tracing::warn!("清理残留 frpc 失败：{e}");
+        }
+
+        let proc = FrpcProcess::spawn(
+            &binary,
+            &cfg_path,
+            buffer.clone(),
+            hub,
+            Some(&paths::log_path(server_id)),
+        )?;
+        let _ = frpc_ctl::process::write_pid(&cfg_path, proc.pid());
+
+        self.proc = Some(proc);
+        self.buffer = buffer;
+        self.log_rx = Some(rx);
+        self.admin = Some(AdminClient::new(
+            instance.admin_port,
+            "frp-gui",
+            &self.admin_password,
+        ));
+        self.store = Some(StoreClient::new(AdminClient::new(
+            instance.admin_port,
+            "frp-gui",
+            &self.admin_password,
+        )));
+        self.active_server = Some(server_id.to_string());
+        self.admin_ok = false;
+        self.restart_at = None;
+        self.backoff_secs = 1;
+        Ok(())
+    }
+
+    /// 停止 frpc。
+    pub fn stop(&mut self) {
+        let cfg_path = self
+            .active_server
+            .as_ref()
+            .map(|id| paths::server_config_path(id));
+        if let Some(mut p) = self.proc.take() {
+            p.stop();
+        }
+        if let Some(cfg) = cfg_path {
+            frpc_ctl::process::clear_pid(&cfg);
+        }
+        self.admin = None;
+        self.store = None;
+        self.log_rx = None;
+        self.active_server = None;
+        self.admin_ok = false;
+    }
+
+    /// 增删改隧道。
+    ///
+    /// * 该服务器的 frpc 正在跑 → 走 store API，**免重启**立即生效；
+    ///   store API 不可用时降级为「写 store 文件 + `/api/reload`」。
+    /// * frpc 没在跑 → 直接写 store 文件，下次启动 frpc 时随 store 一起加载。
+    pub fn upsert_tunnel(&mut self, server_id: &str, tunnel: &Tunnel) -> Result<()> {
+        if !self.app.servers.iter().any(|s| s.id == server_id) {
+            return Err(anyhow!("找不到服务器 {server_id}"));
+        }
+        let live = self.active_server.as_deref() == Some(server_id);
+        if live {
+            if let Some(store) = &self.store {
+                match store.upsert(tunnel) {
+                    Ok(()) => {
+                        self.sync_tunnel_list(server_id, tunnel);
+                        return Ok(());
+                    }
+                    Err(e) => tracing::warn!("store API 失败，降级为写文件 + reload: {e}"),
+                }
+            }
+            // 降级路径：写文件后让 frpc 重新加载。
+            // reload 失败不回滚——文件已经落盘，下次启动 frpc 时会加载。
+            let file = StoreFile::new(paths::server_store_path(server_id));
+            file.upsert(tunnel)?;
+            if let Some(admin) = &self.admin {
+                if let Err(e) = admin.reload() {
+                    tracing::warn!("reload 失败，隧道已写入 store 文件，下次启动 frpc 时生效: {e}");
+                }
+            }
+            self.sync_tunnel_list(server_id, tunnel);
+            return Ok(());
+        }
+        // frpc 没在跑：先落盘，等下次启动生效
+        let file = StoreFile::new(paths::server_store_path(server_id));
+        file.upsert(tunnel)?;
+        self.sync_tunnel_list(server_id, tunnel);
+        Ok(())
+    }
+
+    /// 删除隧道。
+    pub fn remove_tunnel(&mut self, server_id: &str, name: &str) -> Result<()> {
+        if !self.app.servers.iter().any(|s| s.id == server_id) {
+            return Err(anyhow!("找不到服务器 {server_id}"));
+        }
+        let live = self.active_server.as_deref() == Some(server_id);
+        if live {
+            if let Some(store) = &self.store {
+                if store.delete(name).is_ok() {
+                    self.drop_tunnel_list(server_id, name);
+                    return Ok(());
+                }
+            }
+            let file = StoreFile::new(paths::server_store_path(server_id));
+            file.remove(name)?;
+            if let Some(admin) = &self.admin {
+                if let Err(e) = admin.reload() {
+                    tracing::warn!("reload 失败，隧道已从 store 文件移除，下次启动 frpc 时生效: {e}");
+                }
+            }
+            self.drop_tunnel_list(server_id, name);
+            return Ok(());
+        }
+        let file = StoreFile::new(paths::server_store_path(server_id));
+        file.remove(name)?;
+        self.drop_tunnel_list(server_id, name);
+        Ok(())
+    }
+
+    /// 切换单条隧道的启用状态。
+    pub fn toggle_tunnel(&mut self, server_id: &str, name: &str) -> Result<()> {
+        let Some(mut tunnel) = self
+            .app
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .and_then(|s| s.tunnels.iter().find(|t| t.name == name).cloned())
+        else {
+            return Err(anyhow!("找不到隧道 {name}"));
+        };
+        tunnel.enabled = !tunnel.enabled;
+        self.upsert_tunnel(server_id, &tunnel)
+    }
+
+    fn sync_tunnel_list(&mut self, server_id: &str, tunnel: &Tunnel) {
+        if let Some(s) = self.app.servers.iter_mut().find(|s| s.id == server_id) {
+            match s.tunnels.iter_mut().find(|t| t.name == tunnel.name) {
+                Some(slot) => *slot = tunnel.clone(),
+                None => s.tunnels.push(tunnel.clone()),
+            }
+            let _ = frpc_ctl::model::save_app_config(&self.app);
+        }
+    }
+
+    fn drop_tunnel_list(&mut self, server_id: &str, name: &str) {
+        if let Some(s) = self.app.servers.iter_mut().find(|s| s.id == server_id) {
+            s.tunnels.retain(|t| t.name != name);
+            let _ = frpc_ctl::model::save_app_config(&self.app);
+        }
+    }
+
+    /// 新增或更新服务器配置。
+    pub fn upsert_server(&mut self, instance: ServerInstance, token: Option<String>) -> Result<()> {
+        let id = instance.id.clone();
+        match self.app.servers.iter_mut().find(|s| s.id == id) {
+            Some(slot) => *slot = instance,
+            None => self.app.servers.push(instance),
+        }
+        if let Some(tok) = token {
+            self.set_token(&id, &tok);
+        }
+        let _ = frpc_ctl::model::save_app_config(&self.app);
+        Ok(())
+    }
+}
+
+/// systemd --user 单元路径。
+fn autostart_unit_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
+    base.join("systemd").join("user").join("frp-gui.service")
+}
+
+/// 是否已安装开机自启单元。
+pub fn autostart_enabled() -> bool {
+    autostart_unit_path().exists()
+}
+
+/// 安装 / 卸载开机自启（systemd --user，免密）。
+pub fn set_autostart(enabled: bool) -> Result<()> {
+    let unit = autostart_unit_path();
+    if !enabled {
+        // 只 disable 不 --now：否则会顺手把正在跑的实例杀掉。
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "disable", "frp-gui.service"])
+            .output();
+        let _ = std::fs::remove_file(&unit);
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+        return Ok(());
+    }
+    let exe = std::env::current_exe()?;
+    if let Some(parent) = unit.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let content = format!(
+        "[Unit]\nDescription=frp 客户端图形界面\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=default.target\n",
+        exe.display()
+    );
+    std::fs::write(&unit, content)?;
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "daemon-reload"])
+        .status();
+    let out = std::process::Command::new("systemctl")
+        .args(["--user", "enable", "frp-gui.service"])
+        .status();
+    if !out.map(|s| s.success()).unwrap_or(false) {
+        anyhow::bail!("systemctl --user enable 失败");
+    }
+    Ok(())
+}
+
+static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
+
+/// 取得全局运行时。
+pub fn runtime() -> &'static Mutex<Runtime> {
+    RUNTIME.get_or_init(|| Mutex::new(Runtime::new()))
+}
+
+/// 无头截图用的演示状态（不碰磁盘配置，只喂给渲染层）。
+pub fn demo_scene(s: &mut AppState) {
+    s.demo = true;
+    let id = ServerInstance::derive_id("127.0.0.1", 7000);
+    let mut instance = ServerInstance::new(id, "示例 frps", "127.0.0.1");
+    instance.server_port = 7000;
+
+    let mut web = Tunnel::new("web", ProxyType::Http, 8080);
+    web.subdomain = Some("demo".to_string());
+    let mut ssh = Tunnel::new("ssh", ProxyType::Tcp, 22);
+    ssh.remote_port = Some(60022);
+    instance.tunnels.push(web);
+    instance.tunnels.push(ssh);
+
+    s.servers = vec![ServerView {
+        instance,
+        conn: ConnState::Connected,
+        statuses: vec![
+            ProxyStatus {
+                name: "web".into(),
+                proxy_type: "http".into(),
+                status: "running".into(),
+                err: String::new(),
+                local_addr: "127.0.0.1:8080".into(),
+                plugin: String::new(),
+                remote_addr: "demo.example.com:80".into(),
+                source: "store".into(),
+            },
+            ProxyStatus {
+                name: "ssh".into(),
+                proxy_type: "tcp".into(),
+                status: "running".into(),
+                err: String::new(),
+                local_addr: "127.0.0.1:22".into(),
+                plugin: String::new(),
+                remote_addr: "127.0.0.1:60022".into(),
+                source: "store".into(),
+            },
+        ],
+    }];
+    s.selected = Some(s.servers[0].instance.id.clone());
+    s.logs = vec![
+        "2026-12-02 20:10:01.203  INFO  client.go:291  try to connect to server...".to_string(),
+        "2026-12-02 20:10:01.402  INFO  client.go:271  login to server success, get run id".to_string(),
+        "2026-12-02 20:10:01.405  INFO  proxy.go:117  [web] start proxy success".to_string(),
+        "2026-12-02 20:10:01.407  INFO  proxy.go:117  [ssh] start proxy success".to_string(),
+    ];
+}
+
+/// 演示状态 + 隧道页。
+pub fn demo_tunnels_scene(s: &mut AppState) {
+    demo_scene(s);
+    s.tab = Tab::Tunnels;
+}
+
+/// 演示状态 + 日志页。
+pub fn demo_logs_scene(s: &mut AppState) {
+    demo_scene(s);
+    s.tab = Tab::Logs;
+}
+
+/// 从运行时刷新界面状态；返回是否有变化。
+pub fn sync_state(state: &mut AppState) -> bool {
+    // 演示状态是给截图用的固定内容，不接受运行时覆盖。
+    if state.demo {
+        return false;
+    }
+    let mut rt = match runtime().lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    let mut changed = false;
+
+    // 日志增量
+    if let Some(rx) = &rt.log_rx {
+        let mut batch = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            batch.push(line);
+        }
+        if !batch.is_empty() {
+            state.logs.extend(batch);
+            let overflow = state.logs.len().saturating_sub(5000);
+            if overflow > 0 {
+                state.logs.drain(0..overflow);
+            }
+            changed = true;
+        }
+    }
+
+    // 服务器列表与连接状态
+    let ids: Vec<String> = rt.app.servers.iter().map(|s| s.id.clone()).collect();
+    if state.servers.len() != ids.len() {
+        state.servers = rt
+            .app
+            .servers
+            .iter()
+            .map(|instance| ServerView {
+                instance: instance.clone(),
+                conn: ConnState::Stopped,
+                statuses: Vec::new(),
+            })
+            .collect();
+        changed = true;
+    }
+    for view in state.servers.iter_mut() {
+        if let Some(src) = rt.app.servers.iter().find(|s| s.id == view.instance.id) {
+            if src.tunnels != view.instance.tunnels {
+                view.instance.tunnels = src.tunnels.clone();
+                changed = true;
+            }
+        }
+    }
+
+    // 崩溃自动恢复：指数退避 1s/2s/4s…上限 30s
+    if rt.app.auto_reconnect {
+        if let Some(id) = rt.active_server.clone() {
+            let crashed = match rt.proc.as_mut().map(|p| p.state()) {
+                Some(ProcessState::Crashed(code)) => Some(code),
+                _ => None,
+            };
+            match crashed {
+                Some(code) => {
+                    let now = Instant::now();
+                    match rt.restart_at {
+                        None => {
+                            rt.restart_at =
+                                Some(now + Duration::from_secs(rt.backoff_secs.max(1) as u64));
+                        }
+                        Some(at) if now >= at => {
+                            rt.restart_at = None;
+                            let delay = rt.backoff_secs;
+                            rt.backoff_secs = (rt.backoff_secs.saturating_mul(2)).min(30);
+                            if rt.start(&id).is_ok() {
+                                state.notice = Some(format!(
+                                    "frpc 异常退出（{code}），已在 {delay}s 后自动重启"
+                                ));
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                None => {
+                    rt.restart_at = None;
+                    rt.backoff_secs = 1;
+                }
+            }
+        }
+    }
+
+    // 进程状态 → 连接状态。进程活着不等于连上服务器：
+    // admin 接口能应答才算真正建立连接，否则是「连接中」。
+    let proc_state = rt.proc.as_mut().map(|p| p.state());
+    let active = rt.active_server.clone();
+    let admin_ok = rt.admin_ok;
+    let reconnecting = rt.restart_at.is_some();
+    for view in state.servers.iter_mut() {
+        let is_active = active.as_deref() == Some(view.instance.id.as_str());
+        let next = match (is_active, &proc_state) {
+            (true, Some(ProcessState::Running)) => {
+                if admin_ok {
+                    ConnState::Connected
+                } else {
+                    ConnState::Starting
+                }
+            }
+            (true, Some(ProcessState::Crashed(code))) => {
+                if reconnecting {
+                    ConnState::Reconnecting
+                } else {
+                    ConnState::Failed(format!("进程退出 {code}"))
+                }
+            }
+            (true, Some(ProcessState::Stopped)) => ConnState::Stopped,
+            (true, None) => ConnState::Stopped,
+            (false, _) => ConnState::Stopped,
+        };
+        if view.conn != next {
+            view.conn = next;
+            changed = true;
+        }
+    }
+
+    // 定时拉取代理状态。
+    // 还没连上时用短间隔（200ms），连上后回到 1.5s——连接状态能尽快变准，
+    // 又不会一直高频打 admin 接口。
+    let interval = if rt.admin_ok {
+        Duration::from_millis(1500)
+    } else {
+        Duration::from_millis(200)
+    };
+    if rt.last_poll.elapsed() >= interval {
+        rt.last_poll = Instant::now();
+        if let (Some(admin), Some(id)) = (rt.admin.clone(), rt.active_server.clone()) {
+            match admin.status() {
+                Ok(statuses) => {
+                    rt.admin_ok = true;
+                    if let Some(view) = state.servers.iter_mut().find(|v| v.instance.id == id) {
+                        if view.statuses != statuses {
+                            view.statuses = statuses;
+                            changed = true;
+                        }
+                    }
+                }
+                Err(_) => rt.admin_ok = false,
+            }
+        }
+    }
+
+    // 开机自启状态（读一次文件系统即可）
+    let autostart = autostart_enabled();
+    if state.autostart != autostart {
+        state.autostart = autostart;
+        changed = true;
+    }
+
+    // 托盘图标跟随运行状态。放在运行时锁之外调用，
+    // 免得 DBus 往返卡住锁、把界面线程一起拖住。
+    let running = state.servers.iter().any(|v| v.conn.is_running());
+    drop(rt);
+    crate::tray::refresh(running);
+
+    changed
+}

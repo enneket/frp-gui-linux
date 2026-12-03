@@ -1,0 +1,200 @@
+# frp-gui
+
+frp **客户端**（frpc）的 Linux 桌面图形界面，用 Rust + [Rune](https://github.com/anomalyco/rune) 自研实现。
+
+只管客户端：frps 服务端不在本项目范围内。
+
+![概览](docs/overview.png)
+
+## 功能
+
+- **服务器管理**：添加/编辑多台 frps（地址、端口、token、传输协议、TLS）。
+- **隧道管理**：增删改隧道（tcp / http / https / stcp / xtcp / sudp 等），本地端口、公网端口、子域名、SecretKey。
+- **热生效**：隧道变更走 frp v0.72 的 store 接口（`/api/store/proxies`），**不需要重启 frpc**；store API 不可用时自动降级为「写 store.json + `/api/reload`」。
+- **启停与状态**：启动/停止 frpc，区分「连接中 / 已连接 / 重连中 / 失败」，逐条隧道显示运行状态与错误。
+- **日志**：实时跟随 frpc 输出，保留最近 5000 行。
+- **系统托盘**：运行中绿点、停止灰点；菜单可启停、显示窗口、退出。关闭窗口后进程留在托盘。
+- **开机自启**：用 `systemd --user` 单元，免密。
+- **凭据**：token 优先存系统钥匙串（Secret Service），不可用时降级为 0600 权限文件，不阻断使用。
+- **崩溃自动恢复**：frpc 异常退出后指数退避自动重启（1s → 2s → 4s …上限 30s）。
+
+## 环境依赖
+
+Ubuntu 24.04 / 26.04 桌面环境。
+
+Rune 依赖 winit + wgpu，编译和运行需要下面这些系统包（**需要 sudo**）：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+    pkg-config \
+    libxkbcommon-dev \
+    libwayland-dev \
+    libxkbcommon-x11-0 \
+    mesa-vulkan-drivers \
+    vulkan-tools \
+    libssl-dev \
+    libfuse2 \
+    python3
+```
+
+> `scripts/bootstrap.sh` 就是上面这段命令的封装。
+
+如果暂时拿不到 root 权限、只缺 `libxkbcommon-dev` / `libwayland-dev` 这类**开发包**（运行库 `.so.0` 在就行），
+可以用 `scripts/link-shim.sh` 在 `/tmp` 造一批符号链接临时绕过：
+
+```bash
+./scripts/link-shim.sh          # 生成垫片并打印 export 指令
+./scripts/dev.sh build -p frp-gui   # dev.sh 会自动 source 垫片
+```
+
+垫片只影响本机开发，**正式打包请先装齐 apt 依赖**。
+装齐之后 `scripts/link-shim.sh` 会自动判定「无需垫片」，并且**不再改动 `RUSTFLAGS`**，
+构建完全走系统的默认链接路径。
+
+## 构建与运行
+
+```bash
+# 开发构建
+./scripts/dev.sh build -p frp-gui
+./scripts/dev.sh test -p frpc-ctl      # 库单测
+
+# 运行
+./target/debug/frp-gui
+
+# 发布构建
+./scripts/dev.sh build --release -p frp-gui
+```
+
+### 无头渲染（验收用）
+
+Rune 自带截图 / 元素树 / 脚本工具，不需要显示器：
+
+```bash
+./target/debug/frp-gui --snap /tmp/overview.png --tree /tmp/tree.json
+./target/debug/frp-gui --scene demo --snap /tmp/demo.png   # 带示例数据的界面
+```
+
+> 这些是 Rune 的工具开关，**只有 debug 构建认**（release 构建不解析命令行里的 Rune 参数，
+> 这是 Rune 的设计，用来减小产物体积）。验收请用 `target/debug/frp-gui`。
+
+界面里的关键控件都带 `key`（`btn-start`、`btn-save-tunnel`、`nav-隧道` …），
+可以用 Rune 的脚本无头驱动真实交互：
+
+```bash
+cat > /tmp/script.json <<'EOF'
+[
+  { "t": 0.5, "type": "click", "key": "btn-start" },
+  { "t": 1.5, "type": "click", "key": "nav-隧道" },
+  { "t": 2.0, "type": "click", "key": "btn-toggle-tunnel-form" },
+  { "t": 2.4, "type": "click", "key": "tn-name" },
+  { "t": 2.6, "type": "type", "text": "web" },
+  { "t": 3.0, "type": "click", "key": "btn-save-tunnel" }
+]
+EOF
+./target/debug/frp-gui --script /tmp/script.json --at 8 --snap /tmp/after.png
+```
+
+### 本地端到端验收
+
+起一个本地 frps，用真实 GUI 脚本点一遍「启动 → 添加隧道 → 保存」，
+再校验 store 文件、`frpc verify` 和 admin API：
+
+```bash
+FRP_BIN_DIR=/tmp/frp-e2e ./scripts/e2e-local.sh
+```
+
+需要 `frpc` / `frps` 二进制（默认找 `/tmp/frp-e2e`，可用 `FRP_BIN_DIR` 指定）。
+库层面还有一条集成测试（起 frps + frpc，验证 store API 热生效）：
+
+```bash
+FRP_BIN_DIR=/tmp/frp-e2e ./scripts/dev.sh test -p frpc-ctl --test e2e
+```
+
+## 使用
+
+1. **服务器** 页 → 「+ 添加服务器」，填 frps 地址、端口、token。
+   - token 存在系统钥匙串（gnome-keyring / KWallet 等 Secret Service）；机器上没有 Secret Service 时自动降级为 `~/.config/frp-gui/credentials.json`（0600）。
+2. **概览** 页 → 「启动」。状态从「连接中」变成「已连接」即表示 frpc 已连上 frps。
+3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名）。
+   保存后隧道立刻生效，不用重启 frpc。
+4. **日志** 页看 frpc 实时输出。
+
+frpc 二进制由应用自行下载（官方 release + sha256 校验）到 `~/.local/share/frp-gui/bin/`；
+如果系统 PATH 上已有 frpc，会优先用系统那份。
+
+## 数据位置
+
+| 内容 | 路径 |
+| --- | --- |
+| 应用配置（服务器、隧道） | `~/.config/frp-gui/app.json` |
+| 凭据（钥匙串不可用时） | `~/.config/frp-gui/credentials`（0600） |
+| 每台服务器生成的 frpc 配置 | `~/.config/frp-gui/servers/<id>/frpc.toml`（0600） |
+| frpc store 文件 | `~/.config/frp-gui/servers/<id>/store.json` |
+| 日志 | `~/.local/share/frp-gui/logs/<id>.log` |
+| 下载的 frpc 二进制 | `~/.local/share/frp-gui/bin/<版本>/frpc` |
+| 下载中的临时文件（断点续传用） | `~/.local/share/frp-gui/download/` |
+| 开机自启单元 | `~/.config/systemd/user/frp-gui.service` |
+
+## 开机自启
+
+概览页右下角的「开机自启」开关会写一个 `systemd --user` 单元并 `systemctl --user enable`，
+**不需要 sudo**，也不依赖图形登录项。
+
+## 打包
+
+```bash
+./scripts/package-deb.sh          # → target/deb/frp-gui_<版本>_<架构>.deb
+./scripts/package-appimage.sh     # → target/appimage/frp-gui-<版本>-x86_64.AppImage
+```
+
+安装 deb：
+
+```bash
+sudo dpkg -i target/deb/frp-gui_0.1.0_amd64.deb
+```
+
+AppImage 脚本需要 `appimagetool`，它会自动下载到 `~/.cache/frp-gui/`；下载失败时脚本会给出下载地址。
+另外 **AppImage 运行时需要 FUSE**（`sudo apt-get install libfuse2`），没有 FUSE 的机器上
+可以用 `--appimage-extract` 解开后直接跑里面的 `AppRun`。
+
+## 仓库结构
+
+```
+Cargo.toml              workspace + Rune 的 git pin 与 [patch.crates-io]
+RUNE_REV                锁定的 Rune 提交
+scripts/
+  bootstrap.sh          安装系统依赖（需要 sudo）
+  dev.sh                统一入口：source 链接垫片后执行 cargo
+  link-shim.sh          缺开发包时的临时符号链接垫片
+  check-rune-pins.sh    校验 [patch.crates-io] 与 Rune 上游一致
+  gen-icons.py          生成应用图标 PNG
+  e2e-local.sh          本地端到端验收（frps + 脚本驱动 GUI）
+  package-deb.sh        打 deb
+  package-appimage.sh   打 AppImage
+assets/                 图标（SVG + 各尺寸 PNG）
+packaging/              deb 元数据与 desktop 文件
+crates/
+  frpc-ctl/             与 UI 无关的 frpc 控制库
+    src/model.rs        数据模型与序列化
+    src/config.rs       frpc.toml 渲染与原子写
+    src/binary.rs       frpc 下载与 sha256 校验
+    src/credentials.rs  凭据文件存取
+    src/logs.rs         日志缓冲与订阅
+    src/process.rs      子进程管理（进程组，退出即回收）
+    src/admin.rs        frpc admin API 客户端
+    src/store.rs        store API / store 文件
+    src/paths.rs        路径约定
+  frp-gui/              Rune 界面
+    src/main.rs         入口：AppSpec、托盘线程
+    src/state.rs        应用状态 + 运行时控制器
+    src/views.rs        四个页面的渲染
+    src/tray.rs         系统托盘
+```
+
+## 已知限制
+
+- 目前界面只暴露一台 frps（数据模型支持多台，UI 待补）。
+- 不含证书管理：https 隧道走 frps 侧已有的域名与证书。
+- 流量曲线未做（当前只显示隧道运行状态）。
+- AppImage 需要联网下载 `appimagetool`；离线环境建议用 deb。

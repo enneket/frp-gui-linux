@@ -1,0 +1,11 @@
+Package: frp-gui
+Version: {{VERSION}}
+Section: net
+Priority: optional
+Architecture: {{ARCH}}
+Maintainer: frp-gui <root@localhost>
+Depends: libc6, libgcc-s1, libxkbcommon0, libwayland-client0, libwayland-cursor0, libx11-6, libxrandr2, libvulkan1
+Description: frp 客户端图形界面
+ 图形化管理 frp (frpc) 客户端：frps 服务器配置、隧道增删改与启停、
+ 连接状态与日志、系统托盘、开机自启。隧道变更通过 frp 的 store 接口
+ 热生效，无需重启 frpc。
