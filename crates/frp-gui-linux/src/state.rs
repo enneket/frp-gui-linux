@@ -94,6 +94,15 @@ impl Default for ServerForm {
     }
 }
 
+/// 待二次确认的删除目标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingDelete {
+    /// 删除服务器（保留历史日志）。
+    Server { id: String, name: String },
+    /// 删除某台服务器下的隧道。
+    Tunnel { server_id: String, name: String },
+}
+
 /// 新增/编辑隧道的表单。
 pub struct TunnelForm {
     pub name: TextEdit,
@@ -135,6 +144,8 @@ pub struct AppState {
     pub editing_server: Option<String>,
     /// 正在编辑的隧道名称（原名，作为主键）；为空表示表单用于新增。
     pub editing_tunnel: Option<String>,
+    /// 等待二次确认的删除操作；仅在其为 Some 时展示确认对话框。
+    pub pending_delete: Option<PendingDelete>,
     pub selected: Option<String>,
     /// 是否已安装开机自启单元。
     pub autostart: bool,
@@ -168,6 +179,7 @@ impl Default for AppState {
             show_tunnel_form: false,
             editing_server: None,
             editing_tunnel: None,
+            pending_delete: None,
             selected: None,
             autostart: autostart_enabled(),
             demo: false,
@@ -242,6 +254,42 @@ impl AppState {
         match self.current() {
             Some(v) => v.instance.tunnels.iter().collect(),
             None => Vec::new(),
+        }
+    }
+
+    /// 取消待确认的删除操作。
+    pub fn cancel_pending_delete(&mut self) {
+        self.pending_delete = None;
+    }
+
+    /// 执行已确认的删除操作，并把结果写入提示条。
+    pub fn confirm_pending_delete(&mut self) {
+        let Some(pending) = self.pending_delete.take() else {
+            return;
+        };
+        match pending {
+            PendingDelete::Server { id, .. } => {
+                let mut rt = runtime().lock().expect("runtime lock");
+                match rt.remove_server(&id) {
+                    Ok(()) => {
+                        if self.selected.as_deref() == Some(id.as_str()) {
+                            self.selected = None;
+                        }
+                        if self.editing_server.as_deref() == Some(id.as_str()) {
+                            self.close_server_form();
+                        }
+                        self.notice = Some("服务器已删除".to_string());
+                    }
+                    Err(e) => self.notice = Some(format!("删除失败：{e}")),
+                }
+            }
+            PendingDelete::Tunnel { server_id, name } => {
+                let mut rt = runtime().lock().expect("runtime lock");
+                match rt.remove_tunnel(&server_id, &name) {
+                    Ok(()) => self.notice = Some("隧道已删除".to_string()),
+                    Err(e) => self.notice = Some(format!("删除失败：{e}")),
+                }
+            }
         }
     }
 }

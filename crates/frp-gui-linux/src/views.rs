@@ -8,7 +8,7 @@ use rune::{col, el, icon, rich, row, text, text_input, Align, ChromeInsets, Colo
 
 use frpc_ctl::model::ProxyType;
 
-use crate::state::{AppState, ConnState, LogView, Tab};
+use crate::state::{AppState, ConnState, LogView, PendingDelete, Tab};
 
 // ---------- 图标（20pt 网格，线宽 1.5，随元素颜色着色） ----------
 
@@ -421,6 +421,87 @@ fn log_line(p: Paint, line: &str) -> El {
         .color(base)
 }
 
+/// 删除前的二次确认对话框：半透明遮罩 + 居中确认面板。
+fn confirm_delete_overlay(s: &AppState, p: Paint) -> Vec<El> {
+    let Some(pending) = s.pending_delete.as_ref() else {
+        return Vec::new();
+    };
+    let (title, message) = match pending {
+        PendingDelete::Server { name, .. } => (
+            "删除服务器？",
+            format!(
+                "确定要删除服务器「{name}」吗？将停止该服务器的 frpc，并删除其配置、Token 与隧道；历史日志会保留。此操作无法撤销。"
+            ),
+        ),
+        PendingDelete::Tunnel { name, .. } => (
+            "删除隧道？",
+            format!("确定要删除隧道「{name}」吗？删除后立即生效，且无法撤销。"),
+        ),
+    };
+    let panel = card(p)
+        .key("confirm-delete-dialog")
+        .role("alertdialog")
+        .label(title)
+        .description(message.clone())
+        .w(400.0)
+        .padding(20.0)
+        .gap(14.0)
+        .modal(true, |s: &mut AppState| s.cancel_pending_delete())
+        .child(text(title.to_string()).font(TITLE).color(p.t.text))
+        .child(
+            text(message)
+                .font(BODY)
+                .color(p.t.text_secondary)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-cancel-delete",
+                    "取消",
+                    None,
+                    |s: &mut AppState| s.cancel_pending_delete(),
+                ))
+                .child(button(
+                    p,
+                    Tone::Danger,
+                    32.0,
+                    "btn-confirm-delete",
+                    "确认删除",
+                    Some(&ICON_TRASH),
+                    |s: &mut AppState| s.confirm_pending_delete(),
+                )),
+        );
+    vec![
+        el()
+            .key("confirm-delete-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(if p.dark {
+                Color::BLACK.alpha(0.55)
+            } else {
+                Color::BLACK.alpha(0.32)
+            })
+            .a11y_hidden(),
+        col()
+            .key("confirm-delete-layer")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .center()
+            .child(panel),
+    ]
+}
+
 // ---------- 顶层视图 ----------
 
 /// 顶层视图。
@@ -446,7 +527,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         content
     };
-    rune_kit::root(base, [])
+    rune_kit::root(base, confirm_delete_overlay(s, p))
 }
 
 /// 应用自绘标题栏：标题居中，整条可拖拽；两侧留出对称空位避开窗口按钮以保证标题居中。
@@ -1042,6 +1123,7 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
     let key_select = id.clone();
     let key_edit = id.clone();
     let key_delete = id.clone();
+    let delete_name = instance.name.clone();
     let edit_name = instance.name.clone();
     let edit_addr = instance.server_addr.clone();
     let edit_port = instance.server_port;
@@ -1173,19 +1255,10 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
             "删除",
             Some(&ICON_TRASH),
             move |s: &mut AppState| {
-                let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                match rt.remove_server(&id_for_delete) {
-                    Ok(()) => {
-                        if s.selected.as_deref() == Some(id_for_delete.as_str()) {
-                            s.selected = None;
-                        }
-                        if s.editing_server.as_deref() == Some(id_for_delete.as_str()) {
-                            s.close_server_form();
-                        }
-                        s.notice = Some("服务器已删除".to_string());
-                    }
-                    Err(e) => s.notice = Some(format!("删除失败：{e}")),
-                }
+                s.pending_delete = Some(PendingDelete::Server {
+                    id: id_for_delete.clone(),
+                    name: delete_name.clone(),
+                });
             },
         ))
 }
@@ -1591,11 +1664,10 @@ fn tunnel_row(
             "删除",
             Some(&ICON_TRASH),
             move |s: &mut AppState| {
-                let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                match rt.remove_tunnel(&sid_delete, &name2) {
-                    Ok(()) => s.notice = Some("隧道已删除".to_string()),
-                    Err(e) => s.notice = Some(format!("删除失败：{e}")),
-                }
+                s.pending_delete = Some(PendingDelete::Tunnel {
+                    server_id: sid_delete.clone(),
+                    name: name2.clone(),
+                });
             },
         ))
 }
