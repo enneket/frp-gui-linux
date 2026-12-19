@@ -680,8 +680,8 @@ fn main_panel(s: &AppState, p: Paint) -> El {
         _ => Vec::new(),
     };
 
-    // 概览页内容固定在一屏内，不启用滚动；其余页面内容较长，保留滚动。
-    let scrollable = s.tab != Tab::Overview;
+    // 概览页内容固定在一屏内，不启用滚动；日志页外壳固定、仅日志卡片内部滚动；其余页面保留滚动。
+    let scrollable = !matches!(s.tab, Tab::Overview | Tab::Logs);
     let mut scroll = col()
         .key(if scrollable { "page" } else { "page-static" })
         .w_full()
@@ -1777,7 +1777,12 @@ fn logs(s: &AppState, p: Paint) -> El {
             None,
         );
     }
-    let mut body = card(p).padding(14.0).gap(3.0);
+    let mut body = card(p)
+        .padding(14.0)
+        .gap(3.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default());
     for line in s.logs.iter().rev().take(400).rev() {
         body = body.child(log_line(p, line));
     }
