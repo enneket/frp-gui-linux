@@ -875,11 +875,7 @@ fn overview(s: &AppState, p: Paint) -> El {
             match crate::state::set_autostart(target) {
                 Ok(()) => {
                     s.autostart = target;
-                    s.notice = Some(if target {
-                        "已开启开机自启（systemd --user）".to_string()
-                    } else {
-                        "已关闭开机自启".to_string()
-                    });
+                    s.notice = None;
                 }
                 Err(e) => s.notice = Some(format!("设置开机自启失败：{e}")),
             }
