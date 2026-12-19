@@ -8,7 +8,7 @@ frp **客户端**（frpc）的 Linux 桌面图形界面，用 Rust + [Rune](http
 
 ## 功能
 
-- **服务器管理**：配置多台 frps（地址、端口、token、传输协议、TLS），在界面中切换当前服务器并分别启动；同一时间只运行一台 frpc。
+- **服务器管理**：配置多台 frps（地址、端口、token、传输协议、TLS），支持编辑（Token 留空则保持不变）与删除（删除服务器会保留历史日志）；在界面中切换当前服务器并分别启动，同一时间只运行一台 frpc。
 - **隧道管理**：增删改隧道（tcp / udp / http / https / stcp / xtcp / sudp / tcpmux），本地端口、公网端口、子域名、SecretKey，支持逐条启用 / 停用。
 - **热生效**：隧道变更走 frp v0.72 的 store 接口（`/api/store/proxies`），**不需要重启 frpc**；store API 不可用时自动降级为「写 store.json + `/api/reload`」。
 - **启停与状态**：启动/停止 frpc，区分「连接中 / 已连接 / 重连中 / 失败」，逐条隧道显示运行状态与错误。
@@ -115,11 +115,12 @@ FRP_BIN_DIR=/tmp/frp-e2e ./scripts/dev.sh test -p frpc-ctl --test e2e
 
 ## 使用
 
-1. **服务器** 页 → 「+ 添加服务器」，填 frps 地址、端口、token。
+1. **服务器** 页 → 「+ 添加服务器」，填 frps 地址、端口、token（地址、端口、新增时的 Token 为必填，必填项带红色星号，提交时校验）。
+   - 列表里可点「编辑」修改已配置的服务器；点「删除」会先弹出二次确认，确认后停止该服务器的 frpc 并删除其配置、Token 与隧道，历史日志保留。
    - token 存在系统钥匙串（gnome-keyring / KWallet 等 Secret Service）；机器上没有 Secret Service 时自动降级为 `~/.config/frp-gui-linux/credentials.json`（0600）。
 2. **概览** 页 → 「启动」。状态从「连接中」变成「已连接」即表示 frpc 已连上 frps。
-3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名）。
-   保存后隧道立刻生效，不用重启 frpc；列表里可点「编辑」修改（隧道名称为主键，不可改）。
+3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名；必填项随代理类型不同，提交时校验）。
+   保存后隧道立刻生效，不用重启 frpc；列表里可点「编辑」修改（隧道名称为主键，不可改）、点「删除」需二次确认后才生效。
 4. **日志** 页看本次 frpc 实时输出；切到「归档日志」可按天查看归档日志，并设置保留天数。
 
 deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/frpc`，不进 PATH，
@@ -192,6 +193,7 @@ crates/
   frp-gui-linux/              Rune 界面
     src/main.rs         入口：AppSpec、托盘线程
     src/state.rs        应用状态 + 运行时控制器
+    src/validation.rs   服务器与隧道表单校验规则
     src/views.rs        四个页面的渲染
     src/ansi.rs         frpc 日志 ANSI 颜色解析
     src/tray.rs         系统托盘
