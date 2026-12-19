@@ -18,6 +18,8 @@ use frpc_ctl::store::{StoreClient, StoreFile};
 use rune::credentials::Credentials as Keyring;
 use rune::{TextEdit, Tx};
 
+use crate::validation::FieldErrors;
+
 /// 左侧导航的四个页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -79,6 +81,8 @@ pub struct ServerForm {
     pub token: TextEdit,
     pub protocol: TextEdit,
     pub tls: bool,
+    /// 保存校验产生的逐字段错误提示。
+    pub errors: FieldErrors,
 }
 
 impl Default for ServerForm {
@@ -90,6 +94,7 @@ impl Default for ServerForm {
             token: TextEdit::default(),
             protocol: TextEdit::default(),
             tls: true,
+            errors: FieldErrors::default(),
         }
     }
 }
@@ -112,6 +117,8 @@ pub struct TunnelForm {
     pub remote_port: TextEdit,
     pub subdomain: TextEdit,
     pub secret: TextEdit,
+    /// 保存校验产生的逐字段错误提示。
+    pub errors: FieldErrors,
 }
 
 impl Default for TunnelForm {
@@ -124,6 +131,7 @@ impl Default for TunnelForm {
             remote_port: TextEdit::default(),
             subdomain: TextEdit::default(),
             secret: TextEdit::default(),
+            errors: FieldErrors::default(),
         }
     }
 }
@@ -206,6 +214,7 @@ impl AppState {
     pub fn close_server_form(&mut self) {
         self.show_server_form = false;
         self.editing_server = None;
+        self.server_form.errors = FieldErrors::default();
     }
 
     /// 打开空白的新增服务器表单。
@@ -219,6 +228,7 @@ impl AppState {
     pub fn close_tunnel_form(&mut self) {
         self.show_tunnel_form = false;
         self.editing_tunnel = None;
+        self.tunnel_form.errors = FieldErrors::default();
     }
 
     /// 打开空白的新增隧道表单。
@@ -243,6 +253,7 @@ impl AppState {
             ),
             subdomain: TextEdit::new(tunnel.subdomain.clone().unwrap_or_default()),
             secret: TextEdit::new(tunnel.secret_key.clone().unwrap_or_default()),
+            errors: FieldErrors::default(),
         };
         self.editing_tunnel = Some(tunnel.name.clone());
         self.show_tunnel_form = true;

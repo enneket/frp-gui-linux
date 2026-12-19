@@ -268,8 +268,9 @@ fn toggle_switch(p: Paint, on: bool) -> El {
         )
 }
 
-/// 表单输入框的统一外观（单行、发丝边、焦点强调色）。
-fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str) -> El {
+/// 表单输入框的统一外观（单行、发丝边、焦点强调色）；校验失败时边框变红。
+fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str, invalid: bool) -> El {
+    let border = if invalid { p.danger } else { p.t.card_border };
     e.key(key)
         .label(label)
         .placeholder(placeholder, p.t.text_secondary)
@@ -279,7 +280,7 @@ fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str) -> El
         .caret_color(p.accent)
         .selection_color(p.accent.alpha(0.3))
         .fill(p.t.control_track)
-        .border(p.hair, p.t.card_border)
+        .border(p.hair, border)
         .radius(8.0)
         .w_full()
         .h(34.0)
@@ -289,18 +290,48 @@ fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str) -> El
         .pr(10.0)
 }
 
-/// 标签在上的表单字段。
-fn field(p: Paint, label: &str, input: El) -> El {
-    col()
-        .gap(6.0)
+/// 标签在上的表单字段：必填项在标签后加红色星号，校验失败时在下方显示红色提示。
+fn field(
+    p: Paint,
+    label: &str,
+    required: bool,
+    error: Option<&str>,
+    input: El,
+) -> El {
+    let input = if required {
+        input.label(format!("{label}（必填）"))
+    } else {
+        input
+    };
+    let mut head = row()
+        .gap(2.0)
+        .center_y()
         .child(
             text(label.to_string())
                 .font(CAPTION_MED)
                 .color(p.t.text_secondary)
                 .ml(2.0)
                 .a11y_hidden(),
-        )
-        .child(input)
+        );
+    if required {
+        head = head.child(
+            text("*".to_string())
+                .font(CAPTION_MED)
+                .color(p.danger)
+                .a11y_hidden(),
+        );
+    }
+    let mut c = col().gap(6.0).child(head).child(input);
+    if let Some(msg) = error {
+        c = c.child(
+            text(msg.to_string())
+                .font(CAPTION)
+                .color(p.danger)
+                .ml(2.0)
+                .wrap(),
+        );
+    }
+    c
 }
 
 fn notice_banner(p: Paint, notice: &str) -> El {
@@ -1229,6 +1260,7 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
                     token: rune::TextEdit::default(),
                     protocol: rune::TextEdit::new(edit_protocol.clone()),
                     tls: edit_tls,
+                    errors: crate::validation::FieldErrors::default(),
                 };
                 s.editing_server = Some(id_for_edit.clone());
                 s.selected = Some(id_for_edit.clone());
@@ -1265,30 +1297,43 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
 
 fn server_form(s: &AppState, p: Paint) -> El {
     let editing = s.editing_server.is_some();
+    let errors = &s.server_form.errors;
     let name_input = style_input(
         p,
         text_input(&s.server_form.name, INPUT_FONT),
         "srv-name",
         "名称",
         "例如：家里 frps",
+        errors.get("name").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.server_form.name);
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("name");
+        &mut s.server_form.name
+    });
     let addr_input = style_input(
         p,
         text_input(&s.server_form.addr, INPUT_FONT),
         "srv-addr",
         "frps 地址",
         "例如 203.0.113.10",
+        errors.get("addr").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.server_form.addr);
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("addr");
+        &mut s.server_form.addr
+    });
     let port_input = style_input(
         p,
         text_input(&s.server_form.port, INPUT_FONT),
         "srv-port",
         "端口",
         "7000",
+        errors.get("port").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.server_form.port);
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("port");
+        &mut s.server_form.port
+    });
     let token_input = style_input(
         p,
         text_input(&s.server_form.token, INPUT_FONT),
@@ -1299,16 +1344,24 @@ fn server_form(s: &AppState, p: Paint) -> El {
         } else {
             "与 frps 的 auth.token 一致"
         },
+        errors.get("token").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.server_form.token);
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("token");
+        &mut s.server_form.token
+    });
     let proto_input = style_input(
         p,
         text_input(&s.server_form.protocol, INPUT_FONT),
         "srv-proto",
         "传输协议",
         "tcp / kcp / quic / websocket / wss",
+        errors.get("protocol").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.server_form.protocol);
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("protocol");
+        &mut s.server_form.protocol
+    });
 
     let tls_row = row()
         .key("srv-tls")
@@ -1365,16 +1418,33 @@ fn server_form(s: &AppState, p: Paint) -> El {
             row()
                 .w_full()
                 .gap(12.0)
-                .child(field(p, "名称", name_input).grow(1.0))
-                .child(field(p, "frps 地址", addr_input).grow(1.6))
-                .child(field(p, "端口", port_input).w(110.0)),
+                .child(
+                    field(p, "名称", false, errors.get("name"), name_input).grow(1.0),
+                )
+                .child(
+                    field(p, "frps 地址", true, errors.get("addr"), addr_input).grow(1.6),
+                )
+                .child(
+                    field(p, "端口", true, errors.get("port"), port_input).w(110.0),
+                ),
         )
         .child(
             row()
                 .w_full()
                 .gap(12.0)
-                .child(field(p, "Token", token_input).grow(1.4))
-                .child(field(p, "传输协议", proto_input).grow(1.0)),
+                .child(
+                    field(p, "Token", !editing, errors.get("token"), token_input).grow(1.4),
+                )
+                .child(
+                    field(
+                        p,
+                        "传输协议",
+                        false,
+                        errors.get("protocol"),
+                        proto_input,
+                    )
+                    .grow(1.0),
+                ),
         )
         .child(tls_row)
         .child(
@@ -1401,31 +1471,25 @@ fn server_form(s: &AppState, p: Paint) -> El {
                     "保存",
                     None,
                     |s: &mut AppState| {
-                        let name = s.server_form.name.text.trim().to_string();
-                        let addr = s.server_form.addr.text.trim().to_string();
-                        let port: u16 = s
-                            .server_form
-                            .port
-                            .text
-                            .trim()
-                            .parse()
-                            .unwrap_or(7000);
-                        if addr.is_empty() {
-                            s.notice = Some("请填写 frps 地址".to_string());
-                            return;
-                        }
-                        let label = if name.is_empty() { addr.clone() } else { name };
-                        let proto = {
-                            let p = s.server_form.protocol.text.trim().to_string();
-                            if p.is_empty() {
-                                "tcp".to_string()
-                            } else {
-                                p
+                        let editing_id = s.editing_server.clone();
+                        let input = match crate::validation::validate_server(
+                            &s.server_form,
+                            editing_id.is_some(),
+                        ) {
+                            Ok(input) => input,
+                            Err(errors) => {
+                                s.notice = errors.first().map(str::to_string);
+                                s.server_form.errors = errors;
+                                return;
                             }
                         };
+                        s.server_form.errors = crate::validation::FieldErrors::default();
+                        let label = if input.name.is_empty() {
+                            input.addr.clone()
+                        } else {
+                            input.name.clone()
+                        };
                         let tls = s.server_form.tls;
-                        let token = s.server_form.token.text.trim().to_string();
-                        let editing_id = s.editing_server.clone();
                         let mut rt = crate::state::runtime().lock().expect("runtime lock");
                         if let Some(edit_id) = editing_id {
                             // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
@@ -1440,13 +1504,12 @@ fn server_form(s: &AppState, p: Paint) -> El {
                                 return;
                             };
                             instance.name = label;
-                            instance.server_addr = addr;
-                            instance.server_port = port;
-                            instance.transport_protocol = proto;
+                            instance.server_addr = input.addr;
+                            instance.server_port = input.port;
+                            instance.transport_protocol = input.protocol;
                             instance.transport_tls = tls;
-                            let token = if token.is_empty() { None } else { Some(token) };
                             let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
-                            match rt.upsert_server(instance, token) {
+                            match rt.upsert_server(instance, input.token) {
                                 Ok(()) => {
                                     if was_active {
                                         rt.stop();
@@ -1464,13 +1527,14 @@ fn server_form(s: &AppState, p: Paint) -> El {
                                 Err(e) => s.notice = Some(format!("保存失败：{e}")),
                             }
                         } else {
-                            let id = frpc_ctl::model::ServerInstance::derive_id(&addr, port);
+                            let id =
+                                frpc_ctl::model::ServerInstance::derive_id(&input.addr, input.port);
                             let mut instance =
-                                frpc_ctl::model::ServerInstance::new(id, label, addr);
-                            instance.server_port = port;
-                            instance.transport_protocol = proto;
+                                frpc_ctl::model::ServerInstance::new(id, label, input.addr);
+                            instance.server_port = input.port;
+                            instance.transport_protocol = input.protocol;
                             instance.transport_tls = tls;
-                            match rt.upsert_server(instance, Some(token)) {
+                            match rt.upsert_server(instance, input.token) {
                                 Ok(()) => {
                                     s.notice = Some("服务器已保存".to_string());
                                     s.close_server_form();
@@ -1675,6 +1739,11 @@ fn tunnel_row(
 fn tunnel_form(s: &AppState, p: Paint) -> El {
     let sid = s.current().map(|v| v.instance.id.clone()).unwrap_or_default();
     let editing = s.editing_tunnel.is_some();
+    let kind = s.tunnel_form.kind;
+    let needs_remote_port = kind.needs_remote_port();
+    let needs_domain = kind.needs_domain();
+    let needs_secret = kind.needs_secret();
+    let errors = &s.tunnel_form.errors;
 
     let name_input = style_input(
         p,
@@ -1682,49 +1751,73 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         "tn-name",
         if editing { "名称（不可修改）" } else { "名称" },
         "例如：web",
+        errors.get("name").is_some(),
     )
     .read_only(editing)
-    .on_edit(|s: &mut AppState| &mut s.tunnel_form.name);
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("name");
+        &mut s.tunnel_form.name
+    });
     let ip_input = style_input(
         p,
         text_input(&s.tunnel_form.local_ip, INPUT_FONT),
         "tn-ip",
         "本地 IP",
         "127.0.0.1",
+        errors.get("local_ip").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.tunnel_form.local_ip);
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("local_ip");
+        &mut s.tunnel_form.local_ip
+    });
     let lport_input = style_input(
         p,
         text_input(&s.tunnel_form.local_port, INPUT_FONT),
         "tn-lport",
         "本地端口",
         "8080",
+        errors.get("local_port").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.tunnel_form.local_port);
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("local_port");
+        &mut s.tunnel_form.local_port
+    });
     let rport_input = style_input(
         p,
         text_input(&s.tunnel_form.remote_port, INPUT_FONT),
         "tn-rport",
         "公网端口",
         "60022",
+        errors.get("remote_port").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.tunnel_form.remote_port);
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("remote_port");
+        &mut s.tunnel_form.remote_port
+    });
     let sub_input = style_input(
         p,
         text_input(&s.tunnel_form.subdomain, INPUT_FONT),
         "tn-sub",
-        "子域名（http/https 可选）",
+        "子域名（http/https）",
         "例如 demo",
+        errors.get("subdomain").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.tunnel_form.subdomain);
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("subdomain");
+        &mut s.tunnel_form.subdomain
+    });
     let secret_input = style_input(
         p,
         text_input(&s.tunnel_form.secret, INPUT_FONT),
         "tn-secret",
-        "SecretKey（stcp/xtcp 可选）",
-        "可选",
+        "SecretKey（stcp/xtcp）",
+        "仅 stcp/xtcp 需要",
+        errors.get("secret").is_some(),
     )
-    .on_edit(|s: &mut AppState| &mut s.tunnel_form.secret);
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("secret");
+        &mut s.tunnel_form.secret
+    });
 
     // 代理类型选择（分段胶囊）
     let mut kind_row = row().w_full().gap(6.0).flex_wrap();
@@ -1761,7 +1854,10 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                 .press_scale(0.97)
                 .motion(tok::motion::SNAPPY)
                 .on_press(move |s: &mut AppState| {
-                    s.tunnel_form.kind = k;
+                    if s.tunnel_form.kind != k {
+                        s.tunnel_form.kind = k;
+                        s.tunnel_form.errors = crate::validation::FieldErrors::default();
+                    }
                 })
                 .child(
                     text(label)
@@ -1788,20 +1884,51 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                     field(
                         p,
                         if editing { "名称（不可修改）" } else { "名称" },
+                        !editing,
+                        errors.get("name"),
                         name_input,
                     )
                     .grow(1.0),
                 )
-                .child(field(p, "本地 IP", ip_input).grow(1.0))
-                .child(field(p, "本地端口", lport_input).w(110.0))
-                .child(field(p, "公网端口", rport_input).w(110.0)),
+                .child(field(p, "本地 IP", false, errors.get("local_ip"), ip_input).grow(1.0))
+                .child(
+                    field(p, "本地端口", true, errors.get("local_port"), lport_input).w(110.0),
+                )
+                .child(
+                    field(
+                        p,
+                        "公网端口",
+                        needs_remote_port,
+                        errors.get("remote_port"),
+                        rport_input,
+                    )
+                    .w(110.0),
+                ),
         )
         .child(
             row()
                 .w_full()
                 .gap(12.0)
-                .child(field(p, "子域名（http/https 可选）", sub_input).grow(1.0))
-                .child(field(p, "SecretKey（stcp/xtcp 可选）", secret_input).grow(1.0)),
+                .child(
+                    field(
+                        p,
+                        "子域名（http/https）",
+                        needs_domain,
+                        errors.get("subdomain"),
+                        sub_input,
+                    )
+                    .grow(1.0),
+                )
+                .child(
+                    field(
+                        p,
+                        "SecretKey（stcp/xtcp）",
+                        needs_secret,
+                        errors.get("secret"),
+                        secret_input,
+                    )
+                    .grow(1.0),
+                ),
         )
         .child(
             col()
@@ -1845,68 +1972,54 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                             return;
                         }
                         let editing_name = s.editing_tunnel.clone();
-                        let name = match &editing_name {
-                            Some(old) => old.clone(),
-                            None => {
-                                let n = s.tunnel_form.name.text.trim().to_string();
-                                if n.is_empty() {
-                                    s.notice = Some("请填写隧道名称".to_string());
+                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                        let existing = match &editing_name {
+                            Some(old) => match rt
+                                .app
+                                .servers
+                                .iter()
+                                .find(|x| x.id == sid)
+                                .and_then(|x| x.tunnels.iter().find(|t| t.name == *old))
+                                .cloned()
+                            {
+                                Some(t) => Some(t),
+                                None => {
+                                    s.notice = Some("找不到要编辑的隧道".to_string());
                                     return;
                                 }
-                                n
+                            },
+                            None => None,
+                        };
+                        let has_custom_domains = existing
+                            .as_ref()
+                            .map(|t| !t.custom_domains.is_empty())
+                            .unwrap_or(false);
+                        let input = match crate::validation::validate_tunnel(
+                            &s.tunnel_form,
+                            editing_name.as_deref(),
+                            has_custom_domains,
+                        ) {
+                            Ok(input) => input,
+                            Err(errors) => {
+                                s.notice = errors.first().map(str::to_string);
+                                s.tunnel_form.errors = errors;
+                                return;
                             }
                         };
-                        let local_ip = {
-                            let v = s.tunnel_form.local_ip.text.trim().to_string();
-                            if v.is_empty() {
-                                "127.0.0.1".to_string()
-                            } else {
-                                v
-                            }
-                        };
-                        let local_port: u16 =
-                            s.tunnel_form.local_port.text.trim().parse().unwrap_or(0);
-                        if local_port == 0 {
-                            s.notice = Some("请填写本地端口".to_string());
-                            return;
-                        }
-                        let remote_port = s
-                            .tunnel_form
-                            .remote_port
-                            .text
-                            .trim()
-                            .parse::<u16>()
-                            .ok();
+                        s.tunnel_form.errors = crate::validation::FieldErrors::default();
                         let kind = s.tunnel_form.kind;
-                        let sub = s.tunnel_form.subdomain.text.trim().to_string();
-                        let secret = s.tunnel_form.secret.text.trim().to_string();
-                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                        let mut tunnel = match &editing_name {
-                            Some(old) => {
-                                // 编辑时沿用原隧道，保留表单未暴露的字段（启用状态、transport 等）。
-                                match rt
-                                    .app
-                                    .servers
-                                    .iter()
-                                    .find(|x| x.id == sid)
-                                    .and_then(|x| x.tunnels.iter().find(|t| t.name == *old))
-                                    .cloned()
-                                {
-                                    Some(t) => t,
-                                    None => {
-                                        s.notice = Some("找不到要编辑的隧道".to_string());
-                                        return;
-                                    }
-                                }
-                            }
-                            None => frpc_ctl::model::Tunnel::new(name, kind, local_port),
+                        let mut tunnel = match existing {
+                            // 编辑时沿用原隧道，保留表单未暴露的字段（启用状态、transport 等）。
+                            Some(t) => t,
+                            None => frpc_ctl::model::Tunnel::new(input.name.clone(), kind, input.local_port),
                         };
+                        tunnel.name = input.name;
                         tunnel.proxy_type = kind;
-                        tunnel.local_ip = local_ip;
-                        tunnel.local_port = local_port;
-                        tunnel.remote_port = remote_port;
-                        tunnel.subdomain = if sub.is_empty() { None } else { Some(sub) };
-                        tunnel.secret_key = if secret.is_empty() { None } else { Some(secret) };
+                        tunnel.local_ip = input.local_ip;
+                        tunnel.local_port = input.local_port;
+                        tunnel.remote_port = input.remote_port;
+                        tunnel.subdomain = input.subdomain;
+                        tunnel.secret_key = input.secret;
                         match rt.upsert_tunnel(&sid, &tunnel) {
                             Ok(()) => {
                                 s.notice = Some("隧道已保存（无需重启 frpc）".to_string());
@@ -2017,6 +2130,7 @@ fn history_logs(s: &AppState, p: Paint) -> El {
         "log-retention-days",
         "日志保留天数",
         "例如 7",
+        false,
     )
     .on_edit(|s: &mut AppState| &mut s.retention_input)
     .w(72.0);

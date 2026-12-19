@@ -3,6 +3,7 @@
 mod ansi;
 mod state;
 mod tray;
+mod validation;
 mod views;
 
 use rune::AppSpec;
