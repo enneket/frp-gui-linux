@@ -8,8 +8,8 @@ frp **客户端**（frpc）的 Linux 桌面图形界面，用 Rust + [Rune](http
 
 ## 功能
 
-- **服务器管理**：添加/编辑多台 frps（地址、端口、token、传输协议、TLS）。
-- **隧道管理**：增删改隧道（tcp / http / https / stcp / xtcp / sudp 等），本地端口、公网端口、子域名、SecretKey。
+- **服务器管理**：配置多台 frps（地址、端口、token、传输协议、TLS），在界面中切换当前服务器并分别启动；同一时间只运行一台 frpc。
+- **隧道管理**：增删改隧道（tcp / udp / http / https / stcp / xtcp / sudp / tcpmux），本地端口、公网端口、子域名、SecretKey，支持逐条启用 / 停用。
 - **热生效**：隧道变更走 frp v0.72 的 store 接口（`/api/store/proxies`），**不需要重启 frpc**；store API 不可用时自动降级为「写 store.json + `/api/reload`」。
 - **启停与状态**：启动/停止 frpc，区分「连接中 / 已连接 / 重连中 / 失败」，逐条隧道显示运行状态与错误。
 - **日志**：实时跟随 frpc 输出，保留最近 5000 行。
@@ -25,20 +25,22 @@ Ubuntu 24.04 / 26.04 桌面环境。
 Rune 依赖 winit + wgpu，编译和运行需要下面这些系统包（**需要 sudo**）：
 
 ```bash
+# Rune 构建与运行的核心依赖
 sudo apt-get update
 sudo apt-get install -y \
     pkg-config \
     libxkbcommon-dev \
     libwayland-dev \
     libxkbcommon-x11-0 \
-    mesa-vulkan-drivers \
-    vulkan-tools \
-    libssl-dev \
-    libfuse2 \
-    python3
+    mesa-vulkan-drivers
+
+# 以下按需安装：
+#   vulkan-tools  排查 Vulkan/驱动问题
+#   libfuse2      AppImage 运行时依赖
+#   python3       运行 scripts/gen-icons.py 生成图标
 ```
 
-> `scripts/bootstrap.sh` 就是上面这段命令的封装。
+> `sudo ./scripts/bootstrap.sh` 封装了上面的核心依赖；加 `--with-build-tools` 会一并安装可选的 `cmake` / `clang`（wgpu/naga 编译需要时）。
 
 如果暂时拿不到 root 权限、只缺 `libxkbcommon-dev` / `libwayland-dev` 这类**开发包**（运行库 `.so.0` 在就行），
 可以用 `scripts/link-shim.sh` 在 `/tmp` 造一批符号链接临时绕过：
@@ -191,12 +193,13 @@ crates/
     src/main.rs         入口：AppSpec、托盘线程
     src/state.rs        应用状态 + 运行时控制器
     src/views.rs        四个页面的渲染
+    src/ansi.rs         frpc 日志 ANSI 颜色解析
     src/tray.rs         系统托盘
 ```
 
 ## 已知限制
 
-- 目前界面只暴露一台 frps（数据模型支持多台，UI 待补）。
+- 同一时间只运行一台服务器的 frpc（多台服务器可分别配置，切换启动）。
 - 不含证书管理：https 隧道走 frps 侧已有的域名与证书。
 - 流量曲线未做（当前只显示隧道运行状态）。
 - AppImage 需要联网下载 `appimagetool`；离线环境建议用 deb。
