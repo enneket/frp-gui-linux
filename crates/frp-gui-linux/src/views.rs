@@ -216,11 +216,11 @@ fn button(
             false,
         ),
         Tone::Danger => (
-            Color::TRANSPARENT,
+            p.t.control_track,
             p.danger.alpha(0.10),
             p.danger.alpha(0.18),
             p.danger,
-            false,
+            true,
         ),
     };
     let mut r = row()
