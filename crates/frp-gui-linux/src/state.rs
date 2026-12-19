@@ -556,6 +556,26 @@ impl Runtime {
         let _ = frpc_ctl::model::save_app_config(&self.app);
         Ok(())
     }
+
+    /// 删除服务器：停掉运行中的 frpc，移除配置与凭据，清理配置目录。
+    /// 历史日志目录保留。
+    pub fn remove_server(&mut self, server_id: &str) -> Result<()> {
+        if !self.app.servers.iter().any(|s| s.id == server_id) {
+            return Err(anyhow!("找不到服务器 {server_id}"));
+        }
+        if self.active_server.as_deref() == Some(server_id) {
+            self.stop();
+        }
+        self.app.servers.retain(|s| s.id != server_id);
+        self.set_token(server_id, "");
+        frpc_ctl::model::save_app_config(&self.app)?;
+        let dir = paths::server_dir(server_id);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("删除配置目录 {} 失败", dir.display()))?;
+        }
+        Ok(())
+    }
 }
 
 /// systemd --user 单元路径。

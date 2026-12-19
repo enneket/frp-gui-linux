@@ -1037,9 +1037,11 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
     let id_for_select = id.clone();
     let id_for_tunnels = id.clone();
     let id_for_edit = id.clone();
+    let id_for_delete = id.clone();
     let key_start = id.clone();
     let key_select = id.clone();
     let key_edit = id.clone();
+    let key_delete = id.clone();
     let edit_name = instance.name.clone();
     let edit_addr = instance.server_addr.clone();
     let edit_port = instance.server_port;
@@ -1161,6 +1163,29 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
             move |s: &mut AppState| {
                 s.selected = Some(id_for_tunnels.clone());
                 s.tab = Tab::Tunnels;
+            },
+        ))
+        .child(button(
+            p,
+            Tone::Danger,
+            28.0,
+            format!("btn-server-delete-{key_delete}"),
+            "删除",
+            Some(&ICON_TRASH),
+            move |s: &mut AppState| {
+                let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                match rt.remove_server(&id_for_delete) {
+                    Ok(()) => {
+                        if s.selected.as_deref() == Some(id_for_delete.as_str()) {
+                            s.selected = None;
+                        }
+                        if s.editing_server.as_deref() == Some(id_for_delete.as_str()) {
+                            s.close_server_form();
+                        }
+                        s.notice = Some("服务器已删除".to_string());
+                    }
+                    Err(e) => s.notice = Some(format!("删除失败：{e}")),
+                }
             },
         ))
 }
