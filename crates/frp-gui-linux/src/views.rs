@@ -676,15 +676,19 @@ fn main_panel(s: &AppState, p: Paint) -> El {
         _ => Vec::new(),
     };
 
+    // 概览页内容固定在一屏内，不启用滚动；其余页面内容较长，保留滚动。
+    let scrollable = s.tab != Tab::Overview;
     let mut scroll = col()
-        .key("page")
+        .key(if scrollable { "page" } else { "page-static" })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
         .px(28.0)
         .pb(28.0)
         .gap(18.0);
+    if scrollable {
+        scroll = scroll.scroll(ScrollSpec::default());
+    }
     if let Some(notice) = &s.notice {
         scroll = scroll.child(notice_banner(p, notice));
     }
@@ -898,7 +902,7 @@ fn overview(s: &AppState, p: Paint) -> El {
                 .color(p.t.text_secondary),
         );
     } else {
-        for line in s.logs.iter().rev().take(8).rev() {
+        for line in s.logs.iter().rev().take(6).rev() {
             log_body = log_body.child(log_line(p, line));
         }
     }
