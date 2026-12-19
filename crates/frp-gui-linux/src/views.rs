@@ -1,0 +1,1700 @@
+//! 界面渲染。
+//!
+//! 视觉基调参考 Apple HIG：系统字体层级（大标题负字距、正文舒适行高）、分组卡片 +
+//! 发丝线分隔、语义化状态色、轻量动效（弹簧收敛、按压缩放），并跟随系统深浅色。
+
+use rune::tok;
+use rune::{col, el, icon, rich, row, text, text_input, Align, ChromeInsets, Color, Cx, El, Icon, ScrollSpec, Span, TextStyle};
+
+use frpc_ctl::model::ProxyType;
+
+use crate::state::{AppState, ConnState, Tab};
+
+// ---------- 图标（20pt 网格，线宽 1.5，随元素颜色着色） ----------
+
+static ICON_OVERVIEW: Icon = Icon {
+    name: "overview",
+    view: 20.0,
+    body: r#"<path d="M3.5 3.5h5v5h-5zM11.5 3.5h5v5h-5zM3.5 11.5h5v5h-5zM11.5 11.5h5v5h-5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_SERVER: Icon = Icon {
+    name: "server",
+    view: 20.0,
+    body: r#"<path d="M3.5 4h13v4.5h-13zM3.5 11.5h13V16h-13zM6 6.25h1.5M6 13.75h1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_TUNNEL: Icon = Icon {
+    name: "tunnel",
+    view: 20.0,
+    body: r#"<path d="M3.5 7.5h12M12 4l3.5 3.5L12 11M16.5 12.5h-12M8 9l-3.5 3.5L8 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+/// 应用标志：潜望镜（与 assets/icon.svg 同形，20 网格单色版）。
+static ICON_BRAND: Icon = Icon {
+    name: "brand",
+    view: 20.0,
+    body: r#"<path d="M6.6 16.1V5.3h2.9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12.3" cy="5.3" r="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="12.3" cy="5.3" r="0.8" fill="currentColor"/>"#,
+};
+static ICON_LOGS: Icon = Icon {
+    name: "logs",
+    view: 20.0,
+    body: r#"<path d="M4 5.5h12M4 10h12M4 14.5h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+static ICON_PLUS: Icon = Icon {
+    name: "plus",
+    view: 20.0,
+    body: r#"<path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+static ICON_PLAY: Icon = Icon {
+    name: "play",
+    view: 20.0,
+    body: r#"<path d="M6.5 4.5l9 5.5-9 5.5z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+};
+static ICON_STOP: Icon = Icon {
+    name: "stop",
+    view: 20.0,
+    body: r#"<path d="M6 6h8v8H6z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+};
+static ICON_TRASH: Icon = Icon {
+    name: "trash",
+    view: 20.0,
+    body: r#"<path d="M4 6h12M8 4.5h4M5.5 6l.6 9.5h7.8L14.5 6M8.5 8.75v4.5M11.5 8.75v4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_ARROW: Icon = Icon {
+    name: "arrow",
+    view: 20.0,
+    body: r#"<path d="M3.5 10h12M11.5 5.5L16 10l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static ICON_CHEVRON: Icon = Icon {
+    name: "chevron",
+    view: 20.0,
+    body: r#"<path d="M7.5 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+// ---------- 字体 ----------
+
+/// 应用标题（窗口标题与自绘标题栏共用）。
+pub const APP_TITLE: &str = "frp 客户端";
+/// 自绘标题栏高度，和原生标题栏观感一致。
+pub const TITLEBAR_HEIGHT: f32 = 40.0;
+
+const DISPLAY: TextStyle = TextStyle::new(24.0, 650.0).lh(30.0).tracking(-0.4);
+const TITLE: TextStyle = TextStyle::new(16.0, 600.0).lh(22.0).tracking(-0.1);
+const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0);
+const BODY_MED: TextStyle = TextStyle::new(13.0, 500.0).lh(20.0);
+const INPUT_FONT: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0);
+const CAPTION: TextStyle = TextStyle::new(12.0, 400.0).lh(17.0);
+const CAPTION_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(17.0);
+const SECTION: TextStyle = TextStyle::new(12.0, 600.0).lh(16.0).tracking(0.2);
+const NUMBER: TextStyle = TextStyle::new(22.0, 600.0).lh(26.0).tracking(-0.2).features("'tnum' 1");
+const TYPE_CHIP: TextStyle = TextStyle::new(10.0, 600.0).lh(12.0).tracking(0.4);
+const MONO: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(18.0);
+
+/// 一帧内的配色与度量。
+#[derive(Clone, Copy)]
+struct Paint {
+    t: tok::Theme,
+    /// 是否深色外观，终端色映射用。
+    dark: bool,
+    accent: Color,
+    success: Color,
+    warning: Color,
+    danger: Color,
+    /// 1 物理像素对应的逻辑宽度，用于发丝线。
+    hair: f32,
+}
+
+impl Paint {
+    fn new(dark: bool, hair: f32) -> Self {
+        Self {
+            t: tok::theme(dark),
+            dark,
+            accent: tok::accent(4, dark),
+            success: tok::accent(4, dark),
+            warning: tok::accent(3, dark),
+            danger: tok::accent(2, dark),
+            hair,
+        }
+    }
+}
+
+// ---------- 通用构件 ----------
+
+/// 分组卡片：卡片底色 + 连续圆角 + 发丝边 + 双层柔和投影。
+fn card(p: Paint) -> El {
+    col()
+        .w_full()
+        .fill(p.t.card)
+        .radius(14.0)
+        .border(p.hair, p.t.card_border)
+        .shadow(1.0, 2.0, p.t.shadow)
+        .shadow(10.0, 28.0, p.t.shadow_soft)
+}
+
+/// 卡片内的发丝分隔线。
+fn separator(p: Paint) -> El {
+    el()
+        .h(p.hair)
+        .ml(14.0)
+        .mr(14.0)
+        .fill(p.t.separator)
+        .a11y_hidden()
+}
+
+fn section_label(p: Paint, label: &str) -> El {
+    text(label.to_string())
+        .font(SECTION)
+        .color(p.t.text_secondary)
+        .ml(4.0)
+}
+
+/// 状态圆点，带一点同色柔光。
+fn dot(_p: Paint, color: Color, size: f32) -> El {
+    el()
+        .size(size, size)
+        .radius(size / 2.0)
+        .fill(color)
+        .shadow(0.0, 5.0, color.alpha(0.45))
+        .a11y_hidden()
+}
+
+/// 胶囊状态标签（半透明同色底 + 同色文字）。
+fn pill(p: Paint, label: &str, color: Color) -> El {
+    row()
+        .h(22.0)
+        .px(8.0)
+        .gap(5.0)
+        .center()
+        .radius(11.0)
+        .fill(color.alpha(0.14))
+        .child(dot(p, color, 6.0))
+        .child(text(label.to_string()).font(CAPTION_MED).color(color))
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+/// 统一样式的按钮：按下即缩放反馈、悬停/按压叠色、弹簧收敛。
+fn button(
+    p: Paint,
+    tone: Tone,
+    h: f32,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    ic: Option<&'static Icon>,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let label: String = label.into();
+    let compact = h < 30.0;
+    let (px, font, icon_size) = if compact {
+        (9.0, CAPTION_MED, 13.0)
+    } else {
+        (13.0, BODY_MED, 14.0)
+    };
+    let (fill, hover, press, ink, bordered) = match tone {
+        Tone::Primary => (
+            p.accent,
+            Color::WHITE.alpha(0.12),
+            Color::BLACK.alpha(0.16),
+            Color::WHITE,
+            false,
+        ),
+        Tone::Secondary => (
+            p.t.control_track,
+            p.t.hover,
+            p.t.press,
+            p.t.text,
+            true,
+        ),
+        Tone::Ghost => (
+            Color::TRANSPARENT,
+            p.t.hover,
+            p.t.press,
+            p.t.text_secondary,
+            false,
+        ),
+        Tone::Danger => (
+            Color::TRANSPARENT,
+            p.danger.alpha(0.10),
+            p.danger.alpha(0.18),
+            p.danger,
+            false,
+        ),
+    };
+    let mut r = row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(h)
+        .px(px)
+        .center()
+        .gap(6.0)
+        .radius(8.0)
+        .fill(fill)
+        .hover(hover)
+        .press(press)
+        .press_scale(0.97)
+        .motion(tok::motion::SNAPPY)
+        .on_press(on_press);
+    if bordered {
+        r = r.border(p.hair, p.t.card_border);
+    }
+    if let Some(i) = ic {
+        r = r.child(icon(i, icon_size).color(ink));
+    }
+    r.child(text(label).font(font).color(ink).a11y_hidden())
+}
+
+fn toggle_switch(p: Paint, on: bool) -> El {
+    let (w, h, k) = (38.0, 22.0, 18.0);
+    let inset = (h - k) / 2.0;
+    el()
+        .size(w, h)
+        .radius(h / 2.0)
+        .fill(if on { p.accent } else { p.t.control_off })
+        .motion(tok::motion::SNAPPY)
+        .child(
+            el()
+                .size(k, k)
+                .absolute(if on { w - k - inset } else { inset }, inset)
+                .radius(k / 2.0)
+                .fill(p.t.knob)
+                .shadow(1.0, 3.0, p.t.knob_shadow)
+                .shadow(0.0, 0.5, p.t.edge)
+                .motion(tok::motion::SNAPPY),
+        )
+}
+
+/// 表单输入框的统一外观（单行、发丝边、焦点强调色）。
+fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str) -> El {
+    e.key(key)
+        .label(label)
+        .placeholder(placeholder, p.t.text_secondary)
+        .single_line()
+        .font(INPUT_FONT)
+        .color(p.t.text)
+        .caret_color(p.accent)
+        .selection_color(p.accent.alpha(0.3))
+        .fill(p.t.control_track)
+        .border(p.hair, p.t.card_border)
+        .radius(8.0)
+        .w_full()
+        .h(34.0)
+        .pt(7.0)
+        .pb(7.0)
+        .pl(10.0)
+        .pr(10.0)
+}
+
+/// 标签在上的表单字段。
+fn field(p: Paint, label: &str, input: El) -> El {
+    col()
+        .gap(6.0)
+        .child(
+            text(label.to_string())
+                .font(CAPTION_MED)
+                .color(p.t.text_secondary)
+                .ml(2.0)
+                .a11y_hidden(),
+        )
+        .child(input)
+}
+
+fn notice_banner(p: Paint, notice: &str) -> El {
+    row()
+        .w_full()
+        .padding(11.0)
+        .radius(10.0)
+        .gap(9.0)
+        .center_y()
+        .fill(p.accent.alpha(0.12))
+        .border(p.hair, p.accent.alpha(0.28))
+        .child(dot(p, p.accent, 7.0))
+        .child(
+            text(notice.to_string())
+                .font(BODY)
+                .color(p.t.text)
+                .grow(1.0)
+                .wrap()
+                .a11y_hidden(),
+        )
+}
+
+fn empty_state(
+    p: Paint,
+    glyph: &'static Icon,
+    title: &str,
+    description: &str,
+    action: Option<El>,
+) -> El {
+    let mut c = card(p)
+        .items_center()
+        .padding(36.0)
+        .gap(10.0)
+        .child(
+            el()
+                .size(46.0, 46.0)
+                .radius(23.0)
+                .center()
+                .fill(p.accent.alpha(0.12))
+                .child(icon(glyph, 20.0).color(p.accent)),
+        )
+        .child(text(title.to_string()).font(TITLE).color(p.t.text))
+        .child(
+            text(description.to_string())
+                .font(BODY)
+                .color(p.t.text_secondary)
+                .w_full()
+                .wrap()
+                .align(Align::Center),
+        );
+    if let Some(a) = action {
+        c = c.child(el().h(4.0)).child(a);
+    }
+    c
+}
+
+fn conn_color(p: Paint, conn: &ConnState) -> Color {
+    match conn {
+        ConnState::Connected => p.success,
+        ConnState::Starting | ConnState::Reconnecting => p.warning,
+        ConnState::Failed(_) => p.danger,
+        ConnState::Stopped => p.t.text_secondary,
+    }
+}
+
+fn log_color(p: Paint, line: &str) -> Color {
+    if line.contains("ERROR") {
+        p.danger
+    } else if line.contains("WARN") {
+        p.warning
+    } else {
+        p.t.text_secondary
+    }
+}
+
+/// ANSI 终端色映射到当前主题的语义色。
+fn ansi_ink(p: Paint, color: crate::ansi::AnsiColor) -> Color {
+    use crate::ansi::AnsiColor;
+    match color {
+        AnsiColor::Black => p.t.text_secondary,
+        AnsiColor::Red => p.danger,
+        AnsiColor::Green => p.success,
+        AnsiColor::Yellow => p.warning,
+        AnsiColor::Blue => p.accent,
+        AnsiColor::Magenta => tok::accent(1, p.dark),
+        AnsiColor::Cyan => {
+            if p.dark {
+                rune::oklch(0.72, 0.11, 205.0)
+            } else {
+                rune::oklch(0.55, 0.11, 205.0)
+            }
+        }
+        AnsiColor::White => p.t.text,
+    }
+}
+
+fn log_line(p: Paint, line: &str) -> El {
+    let parsed = crate::ansi::parse(line);
+    let base = log_color(p, &parsed.text);
+    let spans: Vec<Span> = parsed
+        .spans
+        .iter()
+        .map(|seg| {
+            let mut span = Span::new(seg.start, seg.end);
+            if let Some(c) = seg.color {
+                span = span.color(ansi_ink(p, c));
+            }
+            if seg.bold {
+                span = span.weight(600.0);
+            }
+            span
+        })
+        .collect();
+    rich(parsed.text, spans)
+        .w_full()
+        .wrap_anywhere()
+        .font(MONO)
+        .color(base)
+}
+
+// ---------- 顶层视图 ----------
+
+/// 顶层视图。
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = cx.system_dark();
+    let hair = 1.0 / cx.env().scale.max(1.0);
+    let p = Paint::new(dark, hair);
+    let chrome = cx.chrome_insets();
+    let content = row()
+        .w_full()
+        .h_full()
+        .fill(p.t.bg)
+        .child(sidebar(s, p))
+        .child(main_panel(s, p));
+    // 只有 Rune 接管窗口边框（GNOME Wayland）时才画自绘标题栏，其余桌面用原生标题栏。
+    let base = if chrome.height > 0.0 {
+        col()
+            .w_full()
+            .h_full()
+            .fill(p.t.bg)
+            .child(titlebar(&p, chrome))
+            .child(el().w_full().grow(1.0).min_h(0.0).child(content))
+    } else {
+        content
+    };
+    rune_kit::root(base, [])
+}
+
+/// 应用自绘标题栏：标题居中，整条可拖拽；两侧留出对称空位避开窗口按钮以保证标题居中。
+fn titlebar(p: &Paint, chrome: ChromeInsets) -> El {
+    let reserve = chrome.leading.max(chrome.trailing) + 12.0;
+    row()
+        .key("titlebar")
+        .role("toolbar")
+        .w_full()
+        .h(chrome.height)
+        .fill(p.t.bg)
+        .border_sides([0.0, 0.0, p.hair, 0.0], p.t.separator)
+        .window_drag()
+        .child(el().w(reserve))
+        .child(
+            el()
+                .grow(1.0)
+                .h_full()
+                .center()
+                .child(
+                    text(APP_TITLE.to_string())
+                        .font(TextStyle::new(13.0, 600.0).lh(18.0).tracking(-0.1))
+                        .color(p.t.text),
+                ),
+        )
+        .child(el().w(reserve))
+}
+
+fn sidebar(s: &AppState, p: Paint) -> El {
+    // 应用图标：强调色圆角方块 + 白色潜望镜图形。
+    let tile = el()
+        .size(32.0, 32.0)
+        .radius(9.0)
+        .center()
+        .fill(p.accent)
+        .shadow(2.0, 8.0, p.accent.alpha(0.35))
+        .child(icon(&ICON_BRAND, 18.0).color(Color::WHITE));
+
+    let mut c = col()
+        .key("sidebar")
+        .w(232.0)
+        .h_full()
+        .pl(14.0)
+        .pr(14.0)
+        .pt(18.0)
+        .pb(14.0)
+        .gap(2.0)
+        .fill(p.t.bg)
+        .border_sides([0.0, p.hair, 0.0, 0.0], p.t.separator);
+
+    c = c.child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .pb(14.0)
+            .child(tile)
+            .child(
+                col()
+                    .gap(1.0)
+                    .child(
+                        text(APP_TITLE.to_string())
+                            .font(TextStyle::new(14.0, 600.0).lh(19.0).tracking(-0.1))
+                            .color(p.t.text),
+                    )
+                    .child(text("本地隧道管理").font(CAPTION).color(p.t.text_secondary)),
+            ),
+    );
+
+    c = c.child(
+        text("导航")
+            .font(SECTION)
+            .color(p.t.text_secondary)
+            .ml(8.0)
+            .mb(6.0)
+            .mt(4.0),
+    );
+    c = c.child(nav_item(s, p, "概览", &ICON_OVERVIEW, Tab::Overview));
+    c = c.child(nav_item(s, p, "服务器", &ICON_SERVER, Tab::Servers));
+    c = c.child(nav_item(s, p, "隧道", &ICON_TUNNEL, Tab::Tunnels));
+    c = c.child(nav_item(s, p, "日志", &ICON_LOGS, Tab::Logs));
+
+    // 底部状态卡：不占主内容空间，随时可见当前连接。
+    let (status, color, server_name) = match s.current() {
+        Some(v) => (
+            v.conn.label(),
+            conn_color(p, &v.conn),
+            v.instance.name.clone(),
+        ),
+        None => (
+            "未配置服务器".to_string(),
+            p.t.text_secondary,
+            "从「服务器」页开始".to_string(),
+        ),
+    };
+    let status_card = col()
+        .w_full()
+        .gap(5.0)
+        .padding(12.0)
+        .radius(12.0)
+        .fill(p.t.card)
+        .border(p.hair, p.t.card_border)
+        .shadow(1.0, 2.0, p.t.shadow)
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(dot(p, color, 8.0))
+                .child(
+                    text(status)
+                        .font(CAPTION_MED)
+                        .color(p.t.text)
+                        .grow(1.0)
+                        .wrap(),
+                ),
+        )
+        .child(
+            text(server_name)
+                .font(CAPTION)
+                .color(p.t.text_secondary)
+                .wrap_anywhere(),
+        );
+
+    c.child(el().grow(1.0)).child(status_card)
+}
+
+fn nav_item(s: &AppState, p: Paint, label: &str, glyph: &'static Icon, tab: Tab) -> El {
+    let active = s.tab == tab;
+    let ink = if active { p.accent } else { p.t.text_secondary };
+    let fill = if active {
+        p.accent.alpha(0.14)
+    } else {
+        Color::TRANSPARENT
+    };
+    row()
+        .key(format!("nav-{label}"))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(9.0)
+        .center_y()
+        .radius(8.0)
+        .fill(fill)
+        .hover(if active { Color::TRANSPARENT } else { p.t.hover })
+        .press(p.t.press)
+        .press_scale(0.98)
+        .motion(tok::motion::SNAPPY)
+        .on_press(move |s: &mut AppState| {
+            s.tab = tab;
+        })
+        .child(icon(glyph, 16.0).color(ink))
+        .child(
+            text(label.to_string())
+                .font(if active { BODY_MED } else { BODY })
+                .color(ink),
+        )
+}
+
+fn main_panel(s: &AppState, p: Paint) -> El {
+    let (title, subtitle) = match s.tab {
+        Tab::Overview => (
+            "概览",
+            match s.current() {
+                Some(v) => format!("{} · {}", v.instance.name, v.conn.label()),
+                None => "本地隧道管理".to_string(),
+            },
+        ),
+        Tab::Servers => ("服务器", "管理 frps 连接、凭据与传输方式".to_string()),
+        Tab::Tunnels => (
+            "隧道",
+            match s.current() {
+                Some(v) => format!(
+                    "{} · {}:{}",
+                    v.instance.name, v.instance.server_addr, v.instance.server_port
+                ),
+                None => "先在「服务器」页添加一台 frps".to_string(),
+            },
+        ),
+        Tab::Logs => (
+            "日志",
+            format!("共 {} 行 · 实时跟随 frpc 输出", s.logs.len()),
+        ),
+    };
+
+    let actions: Vec<El> = match s.tab {
+        Tab::Servers => vec![button(
+            p,
+            Tone::Primary,
+            32.0,
+            "btn-toggle-server-form",
+            if s.show_server_form {
+                "收起表单"
+            } else {
+                "添加服务器"
+            },
+            if s.show_server_form {
+                None
+            } else {
+                Some(&ICON_PLUS)
+            },
+            |s: &mut AppState| {
+                s.show_server_form = !s.show_server_form;
+            },
+        )],
+        Tab::Tunnels if s.current().is_some() => vec![button(
+            p,
+            Tone::Primary,
+            32.0,
+            "btn-toggle-tunnel-form",
+            if s.show_tunnel_form {
+                "收起表单"
+            } else {
+                "添加隧道"
+            },
+            if s.show_tunnel_form {
+                None
+            } else {
+                Some(&ICON_PLUS)
+            },
+            |s: &mut AppState| {
+                s.show_tunnel_form = !s.show_tunnel_form;
+            },
+        )],
+        _ => Vec::new(),
+    };
+
+    let mut scroll = col()
+        .key("page")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .px(28.0)
+        .pb(28.0)
+        .gap(18.0);
+    if let Some(notice) = &s.notice {
+        scroll = scroll.child(notice_banner(p, notice));
+    }
+
+    let body = match s.tab {
+        Tab::Overview => overview(s, p),
+        Tab::Servers => servers(s, p),
+        Tab::Tunnels => tunnels(s, p),
+        Tab::Logs => logs(s, p),
+    };
+
+    let header = row()
+        .w_full()
+        .px(28.0)
+        .pt(22.0)
+        .pb(16.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .gap(4.0)
+                .child(text(title).font(DISPLAY).color(p.t.text))
+                .child(text(subtitle).font(CAPTION).color(p.t.text_secondary)),
+        )
+        .child(row().gap(8.0).children(actions));
+
+    col()
+        .key("main")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(header)
+        .child(scroll.child(body))
+}
+
+// ---------- 概览 ----------
+
+fn overview(s: &AppState, p: Paint) -> El {
+    let mut c = col().w_full().gap(18.0);
+
+    match s.current() {
+        None => {
+            c = c.child(empty_state(
+                p,
+                &ICON_SERVER,
+                "尚未添加服务器",
+                "添加一台 frps 服务器，填入地址与 Token 后即可建立连接。",
+                Some(button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-add-server",
+                    "添加服务器",
+                    Some(&ICON_PLUS),
+                    |s: &mut AppState| {
+                        s.tab = Tab::Servers;
+                        s.show_server_form = true;
+                    },
+                )),
+            ));
+        }
+        Some(v) => {
+            let conn = v.conn.clone();
+            let color = conn_color(p, &conn);
+            let running = conn.is_running();
+            let name = v.instance.name.clone();
+            let addr = format!("{}:{}", v.instance.server_addr, v.instance.server_port);
+            let tunnel_count = v.instance.tunnels.len();
+
+            let action = if running {
+                button(
+                    p,
+                    Tone::Secondary,
+                    36.0,
+                    "btn-stop",
+                    "停止",
+                    Some(&ICON_STOP),
+                    |s: &mut AppState| {
+                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                        rt.stop();
+                        s.notice = Some("已停止 frpc".to_string());
+                    },
+                )
+            } else {
+                button(
+                    p,
+                    Tone::Primary,
+                    36.0,
+                    "btn-start",
+                    "启动",
+                    Some(&ICON_PLAY),
+                    |s: &mut AppState| {
+                        let Some(view) = s.current() else {
+                            s.notice = Some("请先添加服务器".to_string());
+                            return;
+                        };
+                        let id = view.instance.id.clone();
+                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                        match rt.start(&id) {
+                            Ok(()) => s.notice = Some("frpc 已启动".to_string()),
+                            Err(e) => s.notice = Some(format!("启动失败：{e}")),
+                        }
+                    },
+                )
+            };
+
+            let hero = card(p)
+                .padding(18.0)
+                .gap(14.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(14.0)
+                        .center_y()
+                        .child(
+                            // 连接状态：带柔光的圆点，一眼可见。
+                            el()
+                                .size(40.0, 40.0)
+                                .radius(20.0)
+                                .center()
+                                .fill(color.alpha(0.16))
+                                .child(dot(p, color, 10.0)),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .gap(4.0)
+                                .child(
+                                    row()
+                                        .gap(8.0)
+                                        .center_y()
+                                        .child(text(name).font(TITLE).color(p.t.text))
+                                        .child(pill(p, &conn.label(), color)),
+                                )
+                                .child(
+                                    text(format!("{addr} · {tunnel_count} 条隧道"))
+                                        .font(CAPTION)
+                                        .color(p.t.text_secondary),
+                                ),
+                        )
+                        .child(action),
+                );
+
+            let stats = row()
+                .w_full()
+                .gap(12.0)
+                .child(stat_card(
+                    p,
+                    "服务器",
+                    s.servers.len().to_string(),
+                    p.t.text,
+                ))
+                .child(stat_card(
+                    p,
+                    "隧道",
+                    tunnel_count.to_string(),
+                    p.t.text,
+                ))
+                .child(stat_card(
+                    p,
+                    "运行中",
+                    v.statuses
+                        .iter()
+                        .filter(|st| st.is_running())
+                        .count()
+                        .to_string(),
+                    p.success,
+                ));
+
+            c = c.child(col().w_full().gap(18.0).child(hero).child(stats));
+        }
+    }
+
+    // 偏好：开机自启
+    let autostart = switch_row(
+        p,
+        "btn-autostart",
+        "开机自启",
+        "使用 systemd --user 单元，无需管理员权限",
+        s.autostart,
+        |s: &mut AppState| {
+            let target = !s.autostart;
+            match crate::state::set_autostart(target) {
+                Ok(()) => {
+                    s.autostart = target;
+                    s.notice = Some(if target {
+                        "已开启开机自启（systemd --user）".to_string()
+                    } else {
+                        "已关闭开机自启".to_string()
+                    });
+                }
+                Err(e) => s.notice = Some(format!("设置开机自启失败：{e}")),
+            }
+        },
+    );
+    c = c.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(section_label(p, "偏好设置"))
+            .child(card(p).padding(4.0).child(autostart)),
+    );
+
+    // 最近日志
+    let mut log_body = card(p).padding(14.0).gap(3.0);
+    if s.logs.is_empty() {
+        log_body = log_body.child(
+            text("暂无日志")
+                .font(CAPTION)
+                .color(p.t.text_secondary),
+        );
+    } else {
+        for line in s.logs.iter().rev().take(8).rev() {
+            log_body = log_body.child(log_line(p, line));
+        }
+    }
+    c = c.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(section_label(p, "最近日志").grow(1.0))
+                    .child(button(
+                        p,
+                        Tone::Ghost,
+                        26.0,
+                        "btn-view-logs",
+                        "查看全部",
+                        Some(&ICON_CHEVRON),
+                        |s: &mut AppState| {
+                            s.tab = Tab::Logs;
+                        },
+                    )),
+            )
+            .child(log_body),
+    );
+
+    c
+}
+
+fn stat_card(p: Paint, label: &str, value: String, value_color: Color) -> El {
+    col()
+        .grow(1.0)
+        .gap(4.0)
+        .padding(14.0)
+        .radius(12.0)
+        .fill(p.t.card)
+        .border(p.hair, p.t.card_border)
+        .shadow(1.0, 2.0, p.t.shadow)
+        .child(text(label.to_string()).font(CAPTION_MED).color(p.t.text_secondary))
+        .child(text(value).font(NUMBER).color(value_color))
+}
+
+/// 类似系统设置的开关行：整行可点，右侧是开关视觉。
+fn switch_row(
+    p: Paint,
+    key: &str,
+    title: &str,
+    description: &str,
+    on: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("switch")
+        .label(title)
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .h(48.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .motion(tok::motion::SNAPPY)
+        .on_press(on_press)
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(text(title.to_string()).font(BODY).color(p.t.text).a11y_hidden())
+                .child(
+                    text(description.to_string())
+                        .font(CAPTION)
+                        .color(p.t.text_secondary)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(toggle_switch(p, on).a11y_hidden())
+}
+
+// ---------- 服务器 ----------
+
+fn servers(s: &AppState, p: Paint) -> El {
+    let mut c = col().w_full().gap(18.0);
+
+    if s.show_server_form {
+        c = c.child(server_form(s, p));
+    }
+
+    if s.servers.is_empty() {
+        c = c.child(empty_state(
+            p,
+            &ICON_SERVER,
+            "还没有服务器",
+            "点右上角「添加服务器」，填入 frps 地址与 Token。",
+            None,
+        ));
+        return c;
+    }
+
+    let mut list = card(p).padding(6.0);
+    for (i, view) in s.servers.iter().enumerate() {
+        if i > 0 {
+            list = list.child(separator(p));
+        }
+        list = list.child(server_row(s, p, view));
+    }
+    c = c.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(section_label(p, "已配置的服务器"))
+            .child(list),
+    );
+    c
+}
+
+fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
+    let instance = &view.instance;
+    let id = instance.id.clone();
+    let id_for_start = id.clone();
+    let id_for_select = id.clone();
+    let id_for_tunnels = id.clone();
+    let key_start = id.clone();
+    let key_select = id.clone();
+    let name = instance.name.clone();
+    let addr = format!("{}:{}", instance.server_addr, instance.server_port);
+    let status = view.conn.label();
+    let tunnels = instance.tunnels.len();
+    let running = view.conn.is_running();
+    let color = conn_color(p, &view.conn);
+    let is_current = s
+        .current()
+        .map(|v| v.instance.id == instance.id)
+        .unwrap_or(false);
+
+    let toggle = if running {
+        button(
+            p,
+            Tone::Secondary,
+            28.0,
+            format!("btn-server-toggle-{key_start}"),
+            "停止",
+            Some(&ICON_STOP),
+            move |s: &mut AppState| {
+                let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                rt.stop();
+                s.notice = Some("已停止 frpc".to_string());
+            },
+        )
+    } else {
+        button(
+            p,
+            Tone::Secondary,
+            28.0,
+            format!("btn-server-toggle-{key_start}"),
+            "启动",
+            Some(&ICON_PLAY),
+            move |s: &mut AppState| {
+                let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                match rt.start(&id_for_start) {
+                    Ok(()) => s.notice = Some("frpc 已启动".to_string()),
+                    Err(e) => s.notice = Some(format!("启动失败：{e}")),
+                }
+            },
+        )
+    };
+
+    row()
+        .w_full()
+        .h(62.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .fill(if is_current {
+            p.accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if is_current {
+            Color::TRANSPARENT
+        } else {
+            p.t.hover
+        })
+        .press(p.t.press)
+        .motion(tok::motion::SNAPPY)
+        .on_press(move |s: &mut AppState| {
+            s.selected = Some(id_for_select.clone());
+        })
+        .child(dot(p, color, 9.0))
+        .child(
+            col()
+                .grow(1.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text(name).font(BODY_MED).color(p.t.text))
+                        .child(
+                            text(format!("{tunnels} 条隧道"))
+                                .font(CAPTION)
+                                .color(p.t.text_secondary),
+                        ),
+                )
+                .child(text(addr).font(CAPTION).color(p.t.text_secondary)),
+        )
+        .child(text(status).font(CAPTION_MED).color(color))
+        .child(toggle)
+        .child(button(
+            p,
+            Tone::Secondary,
+            28.0,
+            format!("btn-server-tunnels-{key_select}"),
+            "管理隧道",
+            None,
+            move |s: &mut AppState| {
+                s.selected = Some(id_for_tunnels.clone());
+                s.tab = Tab::Tunnels;
+            },
+        ))
+}
+
+fn server_form(s: &AppState, p: Paint) -> El {
+    let name_input = style_input(
+        p,
+        text_input(&s.server_form.name, INPUT_FONT),
+        "srv-name",
+        "名称",
+        "例如：家里 frps",
+    )
+    .on_edit(|s: &mut AppState| &mut s.server_form.name);
+    let addr_input = style_input(
+        p,
+        text_input(&s.server_form.addr, INPUT_FONT),
+        "srv-addr",
+        "frps 地址",
+        "例如 203.0.113.10",
+    )
+    .on_edit(|s: &mut AppState| &mut s.server_form.addr);
+    let port_input = style_input(
+        p,
+        text_input(&s.server_form.port, INPUT_FONT),
+        "srv-port",
+        "端口",
+        "7000",
+    )
+    .on_edit(|s: &mut AppState| &mut s.server_form.port);
+    let token_input = style_input(
+        p,
+        text_input(&s.server_form.token, INPUT_FONT),
+        "srv-token",
+        "Token",
+        "与 frps 的 auth.token 一致",
+    )
+    .on_edit(|s: &mut AppState| &mut s.server_form.token);
+    let proto_input = style_input(
+        p,
+        text_input(&s.server_form.protocol, INPUT_FONT),
+        "srv-proto",
+        "传输协议",
+        "tcp / kcp / quic / websocket / wss",
+    )
+    .on_edit(|s: &mut AppState| &mut s.server_form.protocol);
+
+    let tls_row = row()
+        .key("srv-tls")
+        .role("switch")
+        .label("传输加密（TLS）")
+        .checked(s.server_form.tls)
+        .focusable(true)
+        .w_full()
+        .h(44.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .fill(p.t.control_track)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .motion(tok::motion::SNAPPY)
+        .on_press(|s: &mut AppState| {
+            s.server_form.tls = !s.server_form.tls;
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(
+                    text("传输加密（TLS）")
+                        .font(BODY)
+                        .color(p.t.text)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text("开启后 frpc 与 frps 之间走 TLS 加密")
+                        .font(CAPTION)
+                        .color(p.t.text_secondary)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(toggle_switch(p, s.server_form.tls).a11y_hidden());
+
+    card(p)
+        .key("server-form")
+        .padding(18.0)
+        .gap(14.0)
+        .child(text("添加 frps 服务器").font(TITLE).color(p.t.text))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(field(p, "名称", name_input).grow(1.0))
+                .child(field(p, "frps 地址", addr_input).grow(1.6))
+                .child(field(p, "端口", port_input).w(110.0)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(field(p, "Token", token_input).grow(1.4))
+                .child(field(p, "传输协议", proto_input).grow(1.0)),
+        )
+        .child(tls_row)
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    p,
+                    Tone::Ghost,
+                    32.0,
+                    "btn-cancel-server",
+                    "取消",
+                    None,
+                    |s: &mut AppState| {
+                        s.show_server_form = false;
+                    },
+                ))
+                .child(button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-save-server",
+                    "保存",
+                    None,
+                    |s: &mut AppState| {
+                        let name = s.server_form.name.text.trim().to_string();
+                        let addr = s.server_form.addr.text.trim().to_string();
+                        let port: u16 = s
+                            .server_form
+                            .port
+                            .text
+                            .trim()
+                            .parse()
+                            .unwrap_or(7000);
+                        if addr.is_empty() {
+                            s.notice = Some("请填写 frps 地址".to_string());
+                            return;
+                        }
+                        let label = if name.is_empty() { addr.clone() } else { name };
+                        let proto = {
+                            let p = s.server_form.protocol.text.trim().to_string();
+                            if p.is_empty() {
+                                "tcp".to_string()
+                            } else {
+                                p
+                            }
+                        };
+                        let id = frpc_ctl::model::ServerInstance::derive_id(&addr, port);
+                        let mut instance =
+                            frpc_ctl::model::ServerInstance::new(id, label, addr);
+                        instance.server_port = port;
+                        instance.transport_protocol = proto;
+                        instance.transport_tls = s.server_form.tls;
+                        let token = s.server_form.token.text.trim().to_string();
+                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                        match rt.upsert_server(instance, Some(token)) {
+                            Ok(()) => {
+                                s.notice = Some("服务器已保存".to_string());
+                                s.show_server_form = false;
+                            }
+                            Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                        }
+                    },
+                )),
+        )
+}
+
+// ---------- 隧道 ----------
+
+fn tunnels(s: &AppState, p: Paint) -> El {
+    let mut c = col().w_full().gap(18.0);
+
+    let Some(view) = s.current() else {
+        c = c.child(empty_state(
+            p,
+            &ICON_TUNNEL,
+            "还没有可选服务器",
+            "先在「服务器」页添加一台 frps，之后就可以在这里创建隧道。",
+            Some(button(
+                p,
+                Tone::Primary,
+                32.0,
+                "btn-go-servers",
+                "前往服务器",
+                Some(&ICON_ARROW),
+                |s: &mut AppState| {
+                    s.tab = Tab::Servers;
+                },
+            )),
+        ));
+        return c;
+    };
+
+    if s.show_tunnel_form {
+        c = c.child(tunnel_form(s, p));
+    }
+
+    if view.instance.tunnels.is_empty() {
+        c = c.child(empty_state(
+            p,
+            &ICON_TUNNEL,
+            "还没有隧道",
+            "点右上角「添加隧道」，例如把本地 8080 映射到公网 20080。",
+            None,
+        ));
+        return c;
+    }
+
+    let mut list = card(p).padding(6.0);
+    for (i, tunnel) in view.instance.tunnels.iter().enumerate() {
+        if i > 0 {
+            list = list.child(separator(p));
+        }
+        list = list.child(tunnel_row(s, p, view, tunnel));
+    }
+    c = c.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(section_label(p, &format!("{} 的隧道", view.instance.name)))
+            .child(list),
+    );
+    c
+}
+
+fn tunnel_row(
+    s: &AppState,
+    p: Paint,
+    view: &crate::state::ServerView,
+    tunnel: &frpc_ctl::model::Tunnel,
+) -> El {
+    let _ = s;
+    let name = tunnel.name.clone();
+    let kind = tunnel.proxy_type.as_str().to_string();
+    let server_id = view.instance.id.clone();
+    let local = format!("{}:{}", tunnel.local_ip, tunnel.local_port);
+    let remote = match (&tunnel.subdomain, tunnel.remote_port) {
+        (Some(sub), _) if !sub.is_empty() => format!("子域名 {sub}"),
+        (_, Some(port)) => format!("公网 {port}"),
+        _ => "未设置公网地址".to_string(),
+    };
+
+    let (state_text, state_color) = match view
+        .statuses
+        .iter()
+        .find(|st| st.name == tunnel.name)
+    {
+        Some(st) if st.is_running() => ("运行中".to_string(), p.success),
+        Some(st) if !st.err.is_empty() => (st.err.clone(), p.danger),
+        Some(st) => (st.status.clone(), p.t.text_secondary),
+        None => (
+            if tunnel.enabled { "未启动" } else { "已停用" }.to_string(),
+            p.t.text_secondary,
+        ),
+    };
+
+    let name2 = name.clone();
+    let sid_toggle = server_id.clone();
+    let sid_delete = server_id.clone();
+    let key_toggle = name.clone();
+    let key_delete = name2.clone();
+    let toggle_label = if tunnel.enabled { "停用" } else { "启用" };
+
+    row()
+        .w_full()
+        .min_h(58.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .motion(tok::motion::SNAPPY)
+        // 代理类型徽标
+        .child(
+            el()
+                .w(44.0)
+                .h(26.0)
+                .center()
+                .radius(7.0)
+                .fill(p.t.control_track)
+                .child(
+                    text(kind.to_uppercase())
+                        .font(TYPE_CHIP)
+                        .color(p.t.text_secondary),
+                ),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text(name).font(BODY_MED).color(p.t.text))
+                        .child(pill(p, &state_text, state_color)),
+                )
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(
+                            text(format!("本地 {local}"))
+                                .font(CAPTION)
+                                .color(p.t.text_secondary),
+                        )
+                        .child(icon(&ICON_ARROW, 12.0).color(p.t.text_secondary))
+                        .child(text(remote).font(CAPTION).color(p.t.text_secondary)),
+                ),
+        )
+        .child(button(
+            p,
+            Tone::Secondary,
+            28.0,
+            format!("btn-tunnel-toggle-{key_toggle}"),
+            toggle_label,
+            None,
+            move |s: &mut AppState| {
+                let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                match rt.toggle_tunnel(&sid_toggle, &key_toggle) {
+                    Ok(()) => s.notice = Some("隧道状态已更新".to_string()),
+                    Err(e) => s.notice = Some(format!("更新失败：{e}")),
+                }
+            },
+        ))
+        .child(button(
+            p,
+            Tone::Danger,
+            28.0,
+            format!("btn-tunnel-delete-{key_delete}"),
+            "删除",
+            Some(&ICON_TRASH),
+            move |s: &mut AppState| {
+                let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                match rt.remove_tunnel(&sid_delete, &name2) {
+                    Ok(()) => s.notice = Some("隧道已删除".to_string()),
+                    Err(e) => s.notice = Some(format!("删除失败：{e}")),
+                }
+            },
+        ))
+}
+
+fn tunnel_form(s: &AppState, p: Paint) -> El {
+    let sid = s.current().map(|v| v.instance.id.clone()).unwrap_or_default();
+
+    let name_input = style_input(
+        p,
+        text_input(&s.tunnel_form.name, INPUT_FONT),
+        "tn-name",
+        "名称",
+        "例如：web",
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.name);
+    let ip_input = style_input(
+        p,
+        text_input(&s.tunnel_form.local_ip, INPUT_FONT),
+        "tn-ip",
+        "本地 IP",
+        "127.0.0.1",
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.local_ip);
+    let lport_input = style_input(
+        p,
+        text_input(&s.tunnel_form.local_port, INPUT_FONT),
+        "tn-lport",
+        "本地端口",
+        "8080",
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.local_port);
+    let rport_input = style_input(
+        p,
+        text_input(&s.tunnel_form.remote_port, INPUT_FONT),
+        "tn-rport",
+        "公网端口",
+        "60022",
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.remote_port);
+    let sub_input = style_input(
+        p,
+        text_input(&s.tunnel_form.subdomain, INPUT_FONT),
+        "tn-sub",
+        "子域名（http/https 可选）",
+        "例如 demo",
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.subdomain);
+    let secret_input = style_input(
+        p,
+        text_input(&s.tunnel_form.secret, INPUT_FONT),
+        "tn-secret",
+        "SecretKey（stcp/xtcp 可选）",
+        "可选",
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.secret);
+
+    // 代理类型选择（分段胶囊）
+    let mut kind_row = row().w_full().gap(6.0).flex_wrap();
+    for kind in ProxyType::all() {
+        let k = *kind;
+        let selected = s.tunnel_form.kind == k;
+        let label = k.as_str().to_uppercase();
+        kind_row = kind_row.child(
+            el()
+                .key(format!("tn-type-{}", k.as_str()))
+                .role("radio")
+                .label(label.clone())
+                .checked(selected)
+                .focusable(true)
+                .h(26.0)
+                .px(10.0)
+                .center()
+                .radius(7.0)
+                .fill(if selected {
+                    p.accent.alpha(0.16)
+                } else {
+                    p.t.control_track
+                })
+                .border(
+                    p.hair,
+                    if selected {
+                        p.accent.alpha(0.4)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(p.t.hover)
+                .press(p.t.press)
+                .press_scale(0.97)
+                .motion(tok::motion::SNAPPY)
+                .on_press(move |s: &mut AppState| {
+                    s.tunnel_form.kind = k;
+                })
+                .child(
+                    text(label)
+                        .font(if selected { CAPTION_MED } else { CAPTION })
+                        .color(if selected { p.accent } else { p.t.text_secondary }),
+                ),
+        );
+    }
+
+    card(p)
+        .key("tunnel-form")
+        .padding(18.0)
+        .gap(14.0)
+        .child(text("添加隧道").font(TITLE).color(p.t.text))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(field(p, "名称", name_input).grow(1.0))
+                .child(field(p, "本地 IP", ip_input).grow(1.0))
+                .child(field(p, "本地端口", lport_input).w(110.0))
+                .child(field(p, "公网端口", rport_input).w(110.0)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(field(p, "子域名（http/https 可选）", sub_input).grow(1.0))
+                .child(field(p, "SecretKey（stcp/xtcp 可选）", secret_input).grow(1.0)),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text("代理类型")
+                        .font(CAPTION_MED)
+                        .color(p.t.text_secondary)
+                        .ml(2.0)
+                        .a11y_hidden(),
+                )
+                .child(kind_row),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(button(
+                    p,
+                    Tone::Ghost,
+                    32.0,
+                    "btn-cancel-tunnel",
+                    "取消",
+                    None,
+                    |s: &mut AppState| {
+                        s.show_tunnel_form = false;
+                    },
+                ))
+                .child(button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-save-tunnel",
+                    "保存",
+                    None,
+                    move |s: &mut AppState| {
+                        let name = s.tunnel_form.name.text.trim().to_string();
+                        if name.is_empty() {
+                            s.notice = Some("请填写隧道名称".to_string());
+                            return;
+                        }
+                        if sid.is_empty() {
+                            s.notice = Some("请先选择服务器".to_string());
+                            return;
+                        }
+                        let local_ip = {
+                            let v = s.tunnel_form.local_ip.text.trim().to_string();
+                            if v.is_empty() {
+                                "127.0.0.1".to_string()
+                            } else {
+                                v
+                            }
+                        };
+                        let local_port: u16 =
+                            s.tunnel_form.local_port.text.trim().parse().unwrap_or(0);
+                        if local_port == 0 {
+                            s.notice = Some("请填写本地端口".to_string());
+                            return;
+                        }
+                        let remote_port = s
+                            .tunnel_form
+                            .remote_port
+                            .text
+                            .trim()
+                            .parse::<u16>()
+                            .ok();
+                        let kind = s.tunnel_form.kind;
+                        let mut tunnel = frpc_ctl::model::Tunnel::new(name, kind, local_port);
+                        tunnel.local_ip = local_ip;
+                        tunnel.remote_port = remote_port;
+                        let sub = s.tunnel_form.subdomain.text.trim().to_string();
+                        if !sub.is_empty() {
+                            tunnel.subdomain = Some(sub);
+                        }
+                        let secret = s.tunnel_form.secret.text.trim().to_string();
+                        if !secret.is_empty() {
+                            tunnel.secret_key = Some(secret);
+                        }
+                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                        match rt.upsert_tunnel(&sid, &tunnel) {
+                            Ok(()) => {
+                                s.notice = Some("隧道已保存（无需重启 frpc）".to_string());
+                                s.show_tunnel_form = false;
+                            }
+                            Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                        }
+                    },
+                )),
+        )
+}
+
+// ---------- 日志 ----------
+
+fn logs(s: &AppState, p: Paint) -> El {
+    if s.logs.is_empty() {
+        return empty_state(
+            p,
+            &ICON_LOGS,
+            "暂无日志",
+            "启动 frpc 后，这里会实时显示它的输出。",
+            None,
+        );
+    }
+    let mut body = card(p).padding(14.0).gap(3.0);
+    for line in s.logs.iter().rev().take(400).rev() {
+        body = body.child(log_line(p, line));
+    }
+    body
+}

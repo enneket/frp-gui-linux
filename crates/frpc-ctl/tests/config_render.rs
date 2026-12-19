@@ -17,7 +17,7 @@ fn render_with(server: &ServerInstance, proxies: &[Tunnel]) -> String {
         server,
         token: Some("s3cr3t-token"),
         admin_password: "admin-pw",
-        store_path: Path::new("/tmp/frp-gui/servers/srv1/store.json"),
+        store_path: Path::new("/tmp/frp-gui-linux/servers/srv1/store.json"),
         static_proxies: proxies,
     };
     render(&cfg)
@@ -37,7 +37,7 @@ fn 生成的基础配置包含关键段落() {
     assert!(text.contains("transport.tls.enable = true"));
     assert!(text.contains("webServer.addr = \"127.0.0.1\""));
     assert!(text.contains("webServer.port = 7400"));
-    assert!(text.contains("store.path = \"/tmp/frp-gui/servers/srv1/store.json\""));
+    assert!(text.contains("store.path = \"/tmp/frp-gui-linux/servers/srv1/store.json\""));
     assert!(text.contains("metricsServer.port = 0"));
     // 日志必须走 stdout，才能被 GUI 的管道采集
     assert!(text.contains("log.to = \"console\""));
@@ -53,7 +53,7 @@ fn 生成的配置是合法_toml() {
     assert_eq!(parsed["webServer"]["port"].as_integer(), Some(7400));
     assert_eq!(
         parsed["store"]["path"].as_str(),
-        Some("/tmp/frp-gui/servers/srv1/store.json")
+        Some("/tmp/frp-gui-linux/servers/srv1/store.json")
     );
 }
 

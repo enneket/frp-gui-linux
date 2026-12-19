@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REV="$(tr -d '[:space:]' < "$ROOT/RUNE_REV")"
 URL="https://github.com/anomalyco/rune"
-CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/frp-gui/rune-src"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/frp-gui-linux/rune-src"
 
 if [[ -z "$REV" ]]; then
   echo "RUNE_REV 为空" >&2

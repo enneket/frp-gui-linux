@@ -1,7 +1,7 @@
 //! token 存储。
 //!
 //! 优先使用系统 keyring（由 GUI 层 `rune::credentials` 负责）；当 keyring 不可用时，
-//! 退化为 `~/.config/frp-gui/credentials`（0600）明文文件，并在 UI 上明示。
+//! 退化为 `~/.config/frp-gui-linux/credentials`（0600）明文文件，并在 UI 上明示。
 
 use std::collections::BTreeMap;
 use std::path::Path;

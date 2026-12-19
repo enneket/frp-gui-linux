@@ -3,7 +3,7 @@
 # 在临时目录里造出 .so 开发符号链接，让 rustc/ld 能完成链接。
 #
 #   source scripts/link-shim.sh
-#   cargo build -p frp-gui
+#   cargo build -p frp-gui-linux
 #
 # 说明：
 #  - 垫片只放在临时目录，不修改系统任何文件；
@@ -11,7 +11,7 @@
 #  - 正规做法仍是 `sudo ./scripts/bootstrap.sh` 装上 dev 包，届时无需本垫片。
 set -euo pipefail
 
-SHIM_DIR="${FRP_GUI_LINK_SHIM:-/tmp/frp-gui-link-shim}"
+SHIM_DIR="${FRP_GUI_LINUX_LINK_SHIM:-/tmp/frp-gui-linux-link-shim}"
 LIBDIR="/usr/lib/x86_64-linux-gnu"
 
 mkdir -p "$SHIM_DIR"

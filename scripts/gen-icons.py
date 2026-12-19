@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成应用图标 PNG（与 assets/icon.svg 同形：深色圆角底 + 双向箭头）。
+"""生成应用图标 PNG（与 assets/icon.svg 同形：深色圆角底 + 潜望镜）。
 
 用法：python3 scripts/gen-icons.py [输出目录]
 默认输出到 assets/icons/。
@@ -13,30 +13,34 @@ from PIL import Image, ImageDraw
 SIZES = [16, 32, 48, 64, 128, 256, 512]
 BG = (24, 26, 31, 255)
 FG = (74, 222, 128, 255)
+DOT = (230, 255, 244, 255)
 
-
-def rounded(draw, box, radius, fill):
-    draw.rounded_rectangle(box, radius=radius, fill=fill)
+# 超采样倍数：先按 4× 绘制再缩回，保证小尺寸下圆头与镜片边缘平滑。
+SUPERSAMPLE = 4
 
 
 def draw_icon(size: int) -> Image.Image:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    big = size * SUPERSAMPLE
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    u = size / 512.0
-    s = lambda v: max(1, round(v * u))  # noqa: E731
+    u = big / 512.0
+    s = lambda v: round(v * u)  # noqa: E731
 
     # 圆角底
-    rounded(d, (0, 0, size - 1, size - 1), s(116), BG)
+    d.rounded_rectangle((0, 0, big - 1, big - 1), radius=max(1, s(116)), fill=BG)
 
-    # 上箭头（向右）
-    rounded(d, (s(108), s(176), s(304), s(216)), s(20), FG)
-    d.polygon([(s(300), s(152)), (s(364), s(196)), (s(300), s(240))], fill=FG)
+    # 潜望镜：竖管 + 顶部横臂（两根圆头胶囊，端点与 assets/icon.svg 一致）
+    cap_r = s(33)
+    d.rounded_rectangle((s(226 - 33), s(146), s(226 + 33), s(408 + 33)), radius=cap_r, fill=FG)
+    d.rounded_rectangle((s(226), s(146 - 33), s(330 + 33), s(146 + 33)), radius=cap_r, fill=FG)
 
-    # 下箭头（向左）
-    rounded(d, (s(208), s(296), s(404), s(336)), s(20), FG)
-    d.polygon([(s(212), s(272)), (s(148), s(316)), (s(212), s(360))], fill=FG)
+    # 镜片：外环 + 镜心光点（外环盖住伸进来的横臂末端）
+    cx, cy = s(372), s(146)
+    d.ellipse((cx - s(60), cy - s(60), cx + s(60), cy + s(60)), fill=FG)
+    d.ellipse((cx - s(40), cy - s(40), cx + s(40), cy + s(40)), fill=BG)
+    d.ellipse((cx - s(22), cy - s(22), cx + s(22), cy + s(22)), fill=DOT)
 
-    return img
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def main():

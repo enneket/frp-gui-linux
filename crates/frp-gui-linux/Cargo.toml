@@ -1,12 +1,12 @@
 [package]
-name = "frp-gui"
+name = "frp-gui-linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "frp 客户端图形界面"
 
 [[bin]]
-name = "frp-gui"
+name = "frp-gui-linux"
 path = "src/main.rs"
 
 [dependencies]

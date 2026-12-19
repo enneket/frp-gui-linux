@@ -116,7 +116,7 @@ pub fn render(cfg: &FrpcConfig<'_>) -> String {
 
     out.push_str("\nwebServer.addr = \"127.0.0.1\"\n");
     out.push_str(&format!("webServer.port = {}\n", s.admin_port));
-    out.push_str("webServer.user = \"frp-gui\"\n");
+    out.push_str("webServer.user = \"frp-gui-linux\"\n");
     out.push_str(&format!(
         "webServer.password = {}\n",
         escape_toml_string(cfg.admin_password)

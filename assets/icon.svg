@@ -1,9 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <rect width="512" height="512" rx="116" fill="#181A1F"/>
-  <g fill="#4ADE80">
-    <rect x="108" y="176" width="196" height="40" rx="20"/>
-    <path d="M300 152 L364 196 L300 240 Z"/>
-    <rect x="208" y="296" width="196" height="40" rx="20"/>
-    <path d="M212 272 L148 316 L212 360 Z"/>
+  <!-- 潜望镜：竖管 + 顶部横臂（圆头胶囊并集） -->
+  <g fill="none" stroke="#4ADE80" stroke-width="66" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="226" y1="408" x2="226" y2="146"/>
+    <line x1="226" y1="146" x2="330" y2="146"/>
   </g>
+  <!-- 镜片：外环 + 镜心光点 -->
+  <circle cx="372" cy="146" r="60" fill="#4ADE80"/>
+  <circle cx="372" cy="146" r="40" fill="#181A1F"/>
+  <circle cx="372" cy="146" r="22" fill="#E6FFF4"/>
 </svg>

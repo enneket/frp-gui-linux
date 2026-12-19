@@ -1,12 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/frpc-ctl", "crates/frp-gui"]
+members = ["crates/frpc-ctl", "crates/frp-gui-linux"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/local/frp-gui"
 
 [workspace.dependencies]
 anyhow = "1"

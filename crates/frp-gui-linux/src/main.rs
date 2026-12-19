@@ -1,5 +1,6 @@
 //! frp 客户端图形界面入口。
 
+mod ansi;
 mod state;
 mod tray;
 mod views;
@@ -32,12 +33,18 @@ fn main() {
         .with_writer(std::io::stderr)
         .try_init();
 
+    // 窗口/任务的桌面应用 id 对齐 .desktop 文件名，否则 GNOME 无法匹配图标和名称，会显示「未知」。
+    rune::set_app_id("frp-gui-linux");
+
     let mut spec = AppSpec::new(
-        "frp 客户端",
+        views::APP_TITLE,
         (1120.0, 700.0),
         app_state,
         |s, cx| views::view(s, cx),
     );
+    // 显式把 CJK 字体放进 sans/mono 字体栈：TextSystem 构建时异步回退尚未开启，
+    // 这些名字会被同步载入，避免实时窗口首帧中文落到 .notdef 方块（无此字体的系统自动退回默认行为）。
+    spec.families = ("Inter, Noto Sans CJK SC", "ui-monospace, Noto Sans Mono CJK SC");
 
     // 每帧把运行时（进程状态、日志、隧道状态）同步进界面状态。
     spec.poll = Some(|s, _dt, _tx| state::sync_state(s));
@@ -50,14 +57,18 @@ fn main() {
     ];
 
     // keep_running：窗口关掉后进程留在托盘里，随时可以再打开。
-    let app = rune::App::new(spec).keep_running();
+    // titlebar：GNOME Wayland 下由应用自绘标题栏，标题文字走 Rune 字体栈，避免
+    // winit 的 sctk-adwaita 用单个无中文标题字体渲染出方块；其他桌面仍保留原生标题栏。
+    let app = rune::App::new(spec)
+        .titlebar(rune::Titlebar::new(views::TITLEBAR_HEIGHT))
+        .keep_running();
 
     if !is_tooling_run() {
         let handle = app.handle();
         // 托盘在 Linux 上有自己的线程，单独起一个线程初始化，
         // 免得 DBus 握手卡住首帧。
         std::thread::Builder::new()
-            .name("frp-gui-tray".into())
+            .name("frp-gui-linux-tray".into())
             .spawn(move || tray::init(handle))
             .ok();
     }

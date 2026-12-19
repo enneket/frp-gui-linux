@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// 应用名，用于所有目录与配置的命名。
-pub const APP_NAME: &str = "frp-gui";
+pub const APP_NAME: &str = "frp-gui-linux";
 
 fn env_dir(key: &str, fallback: &str) -> PathBuf {
     match std::env::var_os(key) {
@@ -22,7 +22,7 @@ pub fn home_dir() -> PathBuf {
 
 /// 把路径开头的 `~` 展开成主目录。
 ///
-/// XDG 变量没设置时必须做这一步，否则 `~/.config/frp-gui` 会被当成
+/// XDG 变量没设置时必须做这一步，否则 `~/.config/frp-gui-linux` 会被当成
 /// 相对路径（字面量带波浪号），配置就写到当前目录底下去了。
 pub fn expand_home(path: &Path) -> PathBuf {
     if let Ok(rest) = path.strip_prefix("~") {
@@ -37,12 +37,12 @@ pub fn expand_home(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// 配置目录：`$XDG_CONFIG_HOME/frp-gui`（默认 `~/.config/frp-gui`）。
+/// 配置目录：`$XDG_CONFIG_HOME/frp-gui-linux`（默认 `~/.config/frp-gui-linux`）。
 pub fn config_dir() -> PathBuf {
     env_dir("XDG_CONFIG_HOME", "~/.config").join(APP_NAME)
 }
 
-/// 数据目录：`$XDG_DATA_HOME/frp-gui`（默认 `~/.local/share/frp-gui`）。
+/// 数据目录：`$XDG_DATA_HOME/frp-gui-linux`（默认 `~/.local/share/frp-gui-linux`）。
 pub fn data_dir() -> PathBuf {
     env_dir("XDG_DATA_HOME", "~/.local/share").join(APP_NAME)
 }

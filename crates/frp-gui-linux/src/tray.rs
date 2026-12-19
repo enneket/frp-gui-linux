@@ -17,32 +17,125 @@ fn tray_slot() -> &'static Mutex<Option<Tray>> {
     TRAY.get_or_init(|| Mutex::new(None))
 }
 
-/// 生成 32×32 的托盘图标：运行中为绿色，停用为灰色。
+/// 生成 32×32 的托盘图标：与 assets/icon.svg 同形的圆角深色底 + 潜望镜；
+/// 运行中镜筒为绿色、镜心亮白，未运行为灰色。
 fn tray_icon(running: bool) -> TrayIcon {
     const S: u32 = 32;
-    let mut pixels = vec![0u8; (S * S * 4) as usize];
-    let (r, g, b) = if running {
-        (74u8, 222u8, 128u8)
+    const SUB: u32 = 8;
+    const DESIGN: f32 = 512.0;
+    let fg = if running {
+        [74.0, 222.0, 128.0]
     } else {
-        (140u8, 140u8, 150u8)
+        [140.0, 140.0, 150.0]
     };
-    let c = (S as f32 - 1.0) / 2.0;
-    let radius = 13.0f32;
+    let dot = if running {
+        [230.0, 255.0, 244.0]
+    } else {
+        [206.0, 208.0, 216.0]
+    };
+    let bg = [24.0, 26.0, 31.0];
+    let mut pixels = vec![0u8; (S * S * 4) as usize];
+    let step = DESIGN / (S * SUB) as f32;
     for y in 0..S {
         for x in 0..S {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c;
-            let d = (dx * dx + dy * dy).sqrt();
-            // 简单抗锯齿
-            let alpha = ((radius - d).clamp(0.0, 1.0) * 255.0) as u8;
+            let mut bg_hits = 0u32;
+            let mut fg_hits = 0u32;
+            let mut dot_hits = 0u32;
+            for sy in 0..SUB {
+                for sx in 0..SUB {
+                    let px = (x * SUB + sx) as f32 * step;
+                    let py = (y * SUB + sy) as f32 * step;
+                    if !in_rounded_rect(px, py, 0.0, 0.0, DESIGN, DESIGN, 116.0) {
+                        continue;
+                    }
+                    match glyph_at(px, py) {
+                        2 => dot_hits += 1,
+                        1 => fg_hits += 1,
+                        _ => bg_hits += 1,
+                    }
+                }
+            }
+            let covered = (bg_hits + fg_hits + dot_hits) as f32;
+            if covered == 0.0 {
+                continue;
+            }
+            let total = (SUB * SUB) as f32;
             let i = ((y * S + x) * 4) as usize;
-            pixels[i] = r;
-            pixels[i + 1] = g;
-            pixels[i + 2] = b;
-            pixels[i + 3] = alpha;
+            for c in 0..3 {
+                let v = (bg[c] * bg_hits as f32
+                    + fg[c] * fg_hits as f32
+                    + dot[c] * dot_hits as f32)
+                    / covered;
+                pixels[i + c] = v.round() as u8;
+            }
+            pixels[i + 3] = (covered / total * 255.0).round() as u8;
         }
     }
     TrayIcon::rgba(S, S, pixels)
+}
+
+/// 设计坐标系（512×512）下的圆角矩形内判定。
+fn in_rounded_rect(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
+    if px < x0 || px > x1 || py < y0 || py > y1 {
+        return false;
+    }
+    let dx = if px < x0 + r {
+        x0 + r - px
+    } else if px > x1 - r {
+        px - (x1 - r)
+    } else {
+        0.0
+    };
+    let dy = if py < y0 + r {
+        y0 + r - py
+    } else if py > y1 - r {
+        py - (y1 - r)
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy <= r * r
+}
+
+/// 潜望镜镜片常量（512 设计坐标，与 assets/icon.svg、scripts/gen-icons.py 一致）。
+const LENS_X: f32 = 372.0;
+const LENS_Y: f32 = 146.0;
+const LENS_OUTER_R: f32 = 60.0;
+const LENS_INNER_R: f32 = 40.0;
+const LENS_DOT_R: f32 = 22.0;
+
+/// 点到线段距离不超过半径，即圆头胶囊内判定。
+fn in_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> bool {
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (ex, ey) = (px - (ax + dx * t), py - (ay + dy * t));
+    ex * ex + ey * ey <= r * r
+}
+
+/// 潜望镜主体：竖管 + 顶部横臂（与 scripts/gen-icons.py 的几何一致）。
+fn in_periscope_body(px: f32, py: f32) -> bool {
+    in_capsule(px, py, 226.0, 146.0, 226.0, 408.0, 33.0)
+        || in_capsule(px, py, 226.0, 146.0, 330.0, 146.0, 33.0)
+}
+
+/// 像素归类：0 = 底色，1 = 主体，2 = 镜心光点。
+/// 镜片外环覆盖横臂末端，环内暗底镂空。
+fn glyph_at(px: f32, py: f32) -> u8 {
+    let (dx, dy) = (px - LENS_X, py - LENS_Y);
+    let d2 = dx * dx + dy * dy;
+    if d2 <= LENS_DOT_R * LENS_DOT_R {
+        2
+    } else if d2 <= LENS_OUTER_R * LENS_OUTER_R && d2 >= LENS_INNER_R * LENS_INNER_R {
+        1
+    } else if d2 > LENS_INNER_R * LENS_INNER_R && in_periscope_body(px, py) {
+        1
+    } else {
+        0
+    }
 }
 
 /// 托盘菜单项。
@@ -61,7 +154,7 @@ fn tray_menu(running: bool) -> Vec<TrayItem> {
 
 /// 创建托盘。桌面环境不支持 StatusNotifierItem 时会返回错误，调用方需降级处理。
 pub fn init(handle: AppHandle<AppState>) {
-    let spec = TraySpec::new("dev.frp.gui", "frp 客户端", tray_icon(false))
+    let spec = TraySpec::new("dev.frp.gui.linux", "frp 客户端", tray_icon(false))
         .tooltip("frp 客户端 — 未运行")
         .menu(tray_menu(false));
 

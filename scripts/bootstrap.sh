@@ -46,5 +46,5 @@ cat <<'EOF'
 完成。接下来：
   cargo build --workspace
   cargo test  --workspace
-  cargo run -p frp-gui -- --snap /tmp/shot.png      # 无头渲染自检
+  cargo run -p frp-gui-linux -- --snap /tmp/shot.png      # 无头渲染自检
 EOF

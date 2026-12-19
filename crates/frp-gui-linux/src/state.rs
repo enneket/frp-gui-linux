@@ -219,7 +219,7 @@ impl Runtime {
     /// 读取某台服务器的 token：优先系统钥匙串，其次 0600 文件。
     pub fn token_for(&self, server_id: &str) -> Option<String> {
         if let Some(k) = &self.keyring {
-            if let Ok(Some(c)) = k.read(&format!("frp-gui/{server_id}")) {
+            if let Ok(Some(c)) = k.read(&format!("frp-gui-linux/{server_id}")) {
                 return Some(String::from_utf8_lossy(c.secret()).to_string());
             }
         }
@@ -230,7 +230,7 @@ impl Runtime {
     pub fn set_token(&mut self, server_id: &str, token: &str) {
         if token.is_empty() {
             if let Some(k) = &self.keyring {
-                let _ = k.delete(&format!("frp-gui/{server_id}"));
+                let _ = k.delete(&format!("frp-gui-linux/{server_id}"));
             }
             self.creds.remove(server_id);
             let _ = self.creds.save(&paths::credentials_path());
@@ -238,7 +238,7 @@ impl Runtime {
         }
         if let Some(k) = &self.keyring {
             if k
-                .write(&format!("frp-gui/{server_id}"), server_id, token.as_bytes())
+                .write(&format!("frp-gui-linux/{server_id}"), server_id, token.as_bytes())
                 .is_ok()
             {
                 return;
@@ -255,8 +255,11 @@ impl Runtime {
         self.app.servers.iter().find(|s| &s.id == id)
     }
 
-    /// 找到可用的 frpc 二进制：已下载的优先，其次系统 PATH。
+    /// 找到可用的 frpc 二进制：随包的优先，其次已下载的，再次系统 PATH。
     fn ensure_binary(&self) -> Result<PathBuf> {
+        if let Some(p) = frpc_ctl::binary::bundled_path() {
+            return Ok(p);
+        }
         let mgr = BinaryManager::new(paths::binary_root());
         if let Some(p) = mgr.cached(FRP_VERSION) {
             return Ok(p);
@@ -295,6 +298,10 @@ impl Runtime {
         });
         config::write_atomic(&cfg_path, text.as_bytes(), 0o600)?;
 
+        // frpc 启动时按 store.json 加载隧道（frpc.toml 不写静态代理），
+        // 这里先把 app.json 中已有的隧道同步过去，避免历史/预置隧道从未进入 store。
+        StoreFile::new(&store_path).write(&instance.tunnels)?;
+
         let buffer = Arc::new(Mutex::new(LogBuffer::new(5000)));
         let hub = LogHub::new();
         let rx = hub.subscribe();
@@ -318,12 +325,12 @@ impl Runtime {
         self.log_rx = Some(rx);
         self.admin = Some(AdminClient::new(
             instance.admin_port,
-            "frp-gui",
+            "frp-gui-linux",
             &self.admin_password,
         ));
         self.store = Some(StoreClient::new(AdminClient::new(
             instance.admin_port,
-            "frp-gui",
+            "frp-gui-linux",
             &self.admin_password,
         )));
         self.active_server = Some(server_id.to_string());
@@ -472,7 +479,7 @@ fn autostart_unit_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
-    base.join("systemd").join("user").join("frp-gui.service")
+    base.join("systemd").join("user").join("frp-gui-linux.service")
 }
 
 /// 是否已安装开机自启单元。
@@ -486,7 +493,7 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
     if !enabled {
         // 只 disable 不 --now：否则会顺手把正在跑的实例杀掉。
         let _ = std::process::Command::new("systemctl")
-            .args(["--user", "disable", "frp-gui.service"])
+            .args(["--user", "disable", "frp-gui-linux.service"])
             .output();
         let _ = std::fs::remove_file(&unit);
         let _ = std::process::Command::new("systemctl")
@@ -507,7 +514,7 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
         .args(["--user", "daemon-reload"])
         .status();
     let out = std::process::Command::new("systemctl")
-        .args(["--user", "enable", "frp-gui.service"])
+        .args(["--user", "enable", "frp-gui-linux.service"])
         .status();
     if !out.map(|s| s.success()).unwrap_or(false) {
         anyhow::bail!("systemctl --user enable 失败");

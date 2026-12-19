@@ -111,7 +111,12 @@ pub struct Tunnel {
     pub local_ip: String,
     #[serde(rename = "localPort")]
     pub local_port: u16,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "remotePort",
+        alias = "remote_port",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub remote_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdomain: Option<String>,

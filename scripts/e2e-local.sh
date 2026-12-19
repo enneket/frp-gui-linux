@@ -5,7 +5,7 @@
 #
 # 前置：
 #   - frpc / frps 二进制（默认找 /tmp/frp-e2e，或用 FRP_BIN_DIR 指定）
-#   - 已构建出 target/debug/frp-gui
+#   - 已构建出 target/debug/frp-gui-linux
 #
 # 这个脚本只做本地验证，不改动用户的正式配置：
 # 应用配置被临时指向 XDG_CONFIG_HOME 下的临时目录，跑完即删。
@@ -17,7 +17,7 @@ cd "$ROOT"
 BIN_DIR="${FRP_BIN_DIR:-/tmp/frp-e2e}"
 FRPC="$BIN_DIR/frpc"
 FRPS="$BIN_DIR/frps"
-WORK="$(mktemp -d /tmp/frp-gui-e2e-XXXXXX)"
+WORK="$(mktemp -d /tmp/frp-gui-linux-e2e-XXXXXX)"
 FRPS_PORT=17700
 ADMIN_PORT=17712
 TOKEN="e2e-token"
@@ -55,9 +55,9 @@ if [ ! -x "$FRPC" ] || [ ! -x "$FRPS" ]; then
     exit 1
 fi
 
-if [ ! -x target/debug/frp-gui ]; then
-    echo "==> 构建 frp-gui"
-    ./scripts/dev.sh build -p frp-gui
+if [ ! -x target/debug/frp-gui-linux ]; then
+    echo "==> 构建 frp-gui-linux"
+    ./scripts/dev.sh build -p frp-gui-linux
 fi
 
 # ---- 起 frps ----
@@ -80,9 +80,9 @@ echo "==> frps 已监听 127.0.0.1:$FRPS_PORT"
 # ---- 临时应用配置 ----
 export XDG_CONFIG_HOME="$WORK/config"
 export XDG_DATA_HOME="$WORK/data"
-mkdir -p "$XDG_CONFIG_HOME/frp-gui" "$XDG_DATA_HOME/frp-gui/bin/0.72.0"
-cp "$FRPC" "$XDG_DATA_HOME/frp-gui/bin/0.72.0/frpc"
-cat > "$XDG_CONFIG_HOME/frp-gui/app.json" <<EOF
+mkdir -p "$XDG_CONFIG_HOME/frp-gui-linux" "$XDG_DATA_HOME/frp-gui-linux/bin/0.72.0"
+cp "$FRPC" "$XDG_DATA_HOME/frp-gui-linux/bin/0.72.0/frpc"
+cat > "$XDG_CONFIG_HOME/frp-gui-linux/app.json" <<EOF
 {
   "servers": [
     {
@@ -101,14 +101,14 @@ cat > "$XDG_CONFIG_HOME/frp-gui/app.json" <<EOF
   "autoReconnect": true
 }
 EOF
-cat > "$XDG_CONFIG_HOME/frp-gui/credentials" <<EOF
+cat > "$XDG_CONFIG_HOME/frp-gui-linux/credentials" <<EOF
 {
   "tokens": {
     "e2e-local": "$TOKEN"
   }
 }
 EOF
-chmod 600 "$XDG_CONFIG_HOME/frp-gui/credentials"
+chmod 600 "$XDG_CONFIG_HOME/frp-gui-linux/credentials"
 
 # ---- 用脚本驱动 GUI ----
 cat > "$WORK/script.json" <<EOF
@@ -130,12 +130,12 @@ echo "==> 无头驱动 GUI"
 # 跑之前先收掉上一轮遗留的 frpc（它会占着 admin 端口，让本轮启动失败）。
 pkill -f "servers/e2e-local/frpc.toml" 2>/dev/null || true
 sleep 0.5
-./target/debug/frp-gui --script "$WORK/script.json" --at 8 --snap "$WORK/shot.png" >/dev/null 2>&1 || true
+./target/debug/frp-gui-linux --script "$WORK/script.json" --at 8 --snap "$WORK/shot.png" >/dev/null 2>&1 || true
 
 # ---- 校验 ----
 fail=0
-CFG="$XDG_CONFIG_HOME/frp-gui/servers/e2e-local/frpc.toml"
-STORE="$XDG_CONFIG_HOME/frp-gui/servers/e2e-local/store.json"
+CFG="$XDG_CONFIG_HOME/frp-gui-linux/servers/e2e-local/frpc.toml"
+STORE="$XDG_CONFIG_HOME/frp-gui-linux/servers/e2e-local/store.json"
 
 if [ -f "$STORE" ] && grep -q '"name": "gui-web"' "$STORE"; then
     echo "==> OK：隧道已写入 store 文件"
@@ -171,7 +171,7 @@ if [ -f "$CFG" ]; then
     "$FRPC" -c "$CFG" > "$WORK/frpc-manual.log" 2>&1 &
     FRPC_PID=$!
     for _ in $(seq 1 60); do
-        if curl -sf -u "frp-gui:$PW" "http://127.0.0.1:$ADMIN_PORT/api/status" > "$WORK/status.json" 2>/dev/null; then
+        if curl -sf -u "frp-gui-linux:$PW" "http://127.0.0.1:$ADMIN_PORT/api/status" > "$WORK/status.json" 2>/dev/null; then
             break
         fi
         sleep 0.2
@@ -196,8 +196,8 @@ if [ -f "$CFG" ]; then
 fi
 
 if [ -f "$WORK/shot.png" ]; then
-    cp "$WORK/shot.png" /tmp/frp-gui-e2e.png
-    echo "==> 截图：/tmp/frp-gui-e2e.png"
+    cp "$WORK/shot.png" /tmp/frp-gui-linux-e2e.png
+    echo "==> 截图：/tmp/frp-gui-linux-e2e.png"
 fi
 
 exit "$fail"

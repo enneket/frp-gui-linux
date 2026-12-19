@@ -154,7 +154,7 @@ fn frpc_connects_and_store_adds_tunnel_live() {
     let pid_before = frpc.id();
     let _frpc_guard = Guard(frpc);
 
-    let admin = AdminClient::new(admin_port, "frp-gui", ADMIN_PASS);
+    let admin = AdminClient::new(admin_port, "frp-gui-linux", ADMIN_PASS);
 
     // admin 接口起来 = frpc 已经连上 frps
     assert!(
@@ -169,7 +169,7 @@ fn frpc_connects_and_store_adds_tunnel_live() {
     );
 
     // ---- store API 热新增隧道（不重启 frpc）----
-    let store = StoreClient::new(AdminClient::new(admin_port, "frp-gui", ADMIN_PASS));
+    let store = StoreClient::new(AdminClient::new(admin_port, "frp-gui-linux", ADMIN_PASS));
     let mut live = Tunnel::new("live-tcp", ProxyType::Tcp, 9002);
     live.remote_port = Some(free_port());
     store.upsert(&live).expect("store API 新增隧道");

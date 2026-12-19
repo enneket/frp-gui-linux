@@ -87,6 +87,25 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
+/// 随应用包分发的 frpc 路径（deb 装在 `/usr/lib/frp-gui-linux/frpc`，
+/// AppImage / 开发构建放在可执行文件同目录）。
+///
+/// 放在安装目录而非 `/usr/bin`，避免与系统自带的 `frpc` 命令冲突。
+pub fn bundled_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    bundled_path_for(&exe)
+}
+
+/// 按可执行文件路径推导随包 frpc 位置（便于单元测试）。
+fn bundled_path_for(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let mut candidates = vec![dir.join("frpc")];
+    if let Some(prefix) = dir.parent() {
+        candidates.push(prefix.join("lib").join("frp-gui-linux").join("frpc"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 /// frpc 二进制管理器。
 pub struct BinaryManager {
     root: PathBuf,
@@ -282,4 +301,27 @@ fn set_executable(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_path_prefers_sibling_then_usr_lib() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("frp-gui-linux");
+
+        assert_eq!(bundled_path_for(&exe), None);
+
+        let lib = tmp.path().join("usr/lib/frp-gui-linux");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("frpc"), b"x").unwrap();
+        assert_eq!(bundled_path_for(&exe), Some(lib.join("frpc")));
+
+        std::fs::write(bin.join("frpc"), b"x").unwrap();
+        assert_eq!(bundled_path_for(&exe), Some(bin.join("frpc")));
+    }
 }
