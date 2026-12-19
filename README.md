@@ -119,7 +119,7 @@ FRP_BIN_DIR=/tmp/frp-e2e ./scripts/dev.sh test -p frpc-ctl --test e2e
    - token 存在系统钥匙串（gnome-keyring / KWallet 等 Secret Service）；机器上没有 Secret Service 时自动降级为 `~/.config/frp-gui-linux/credentials.json`（0600）。
 2. **概览** 页 → 「启动」。状态从「连接中」变成「已连接」即表示 frpc 已连上 frps。
 3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名）。
-   保存后隧道立刻生效，不用重启 frpc。
+   保存后隧道立刻生效，不用重启 frpc；列表里可点「编辑」修改（隧道名称为主键，不可改）。
 4. **日志** 页看本次 frpc 实时输出；切到「归档日志」可按天查看归档日志，并设置保留天数。
 
 deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/frpc`，不进 PATH，

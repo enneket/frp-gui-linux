@@ -677,7 +677,11 @@ fn main_panel(s: &AppState, p: Paint) -> El {
                 Some(&ICON_PLUS)
             },
             |s: &mut AppState| {
-                s.show_tunnel_form = !s.show_tunnel_form;
+                if s.show_tunnel_form {
+                    s.close_tunnel_form();
+                } else {
+                    s.open_new_tunnel_form();
+                }
             },
         )],
         _ => Vec::new(),
@@ -1475,6 +1479,8 @@ fn tunnel_row(
     let sid_delete = server_id.clone();
     let key_toggle = name.clone();
     let key_delete = name2.clone();
+    let key_edit = name.clone();
+    let edit_tunnel = tunnel.clone();
     let toggle_label = if tunnel.enabled { "停用" } else { "启用" };
 
     row()
@@ -1543,6 +1549,17 @@ fn tunnel_row(
         ))
         .child(button(
             p,
+            Tone::Secondary,
+            28.0,
+            format!("btn-tunnel-edit-{key_edit}"),
+            "编辑",
+            None,
+            move |s: &mut AppState| {
+                s.open_edit_tunnel_form(&edit_tunnel);
+            },
+        ))
+        .child(button(
+            p,
             Tone::Danger,
             28.0,
             format!("btn-tunnel-delete-{key_delete}"),
@@ -1560,14 +1577,16 @@ fn tunnel_row(
 
 fn tunnel_form(s: &AppState, p: Paint) -> El {
     let sid = s.current().map(|v| v.instance.id.clone()).unwrap_or_default();
+    let editing = s.editing_tunnel.is_some();
 
     let name_input = style_input(
         p,
         text_input(&s.tunnel_form.name, INPUT_FONT),
         "tn-name",
-        "名称",
+        if editing { "名称（不可修改）" } else { "名称" },
         "例如：web",
     )
+    .read_only(editing)
     .on_edit(|s: &mut AppState| &mut s.tunnel_form.name);
     let ip_input = style_input(
         p,
@@ -1659,12 +1678,23 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         .key("tunnel-form")
         .padding(18.0)
         .gap(14.0)
-        .child(text("添加隧道").font(TITLE).color(p.t.text))
+        .child(
+            text(if editing { "编辑隧道" } else { "添加隧道" })
+                .font(TITLE)
+                .color(p.t.text),
+        )
         .child(
             row()
                 .w_full()
                 .gap(12.0)
-                .child(field(p, "名称", name_input).grow(1.0))
+                .child(
+                    field(
+                        p,
+                        if editing { "名称（不可修改）" } else { "名称" },
+                        name_input,
+                    )
+                    .grow(1.0),
+                )
                 .child(field(p, "本地 IP", ip_input).grow(1.0))
                 .child(field(p, "本地端口", lport_input).w(110.0))
                 .child(field(p, "公网端口", rport_input).w(110.0)),
@@ -1702,7 +1732,7 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                     "取消",
                     None,
                     |s: &mut AppState| {
-                        s.show_tunnel_form = false;
+                        s.close_tunnel_form();
                     },
                 ))
                 .child(button(
@@ -1713,15 +1743,22 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                     "保存",
                     None,
                     move |s: &mut AppState| {
-                        let name = s.tunnel_form.name.text.trim().to_string();
-                        if name.is_empty() {
-                            s.notice = Some("请填写隧道名称".to_string());
-                            return;
-                        }
                         if sid.is_empty() {
                             s.notice = Some("请先选择服务器".to_string());
                             return;
                         }
+                        let editing_name = s.editing_tunnel.clone();
+                        let name = match &editing_name {
+                            Some(old) => old.clone(),
+                            None => {
+                                let n = s.tunnel_form.name.text.trim().to_string();
+                                if n.is_empty() {
+                                    s.notice = Some("请填写隧道名称".to_string());
+                                    return;
+                                }
+                                n
+                            }
+                        };
                         let local_ip = {
                             let v = s.tunnel_form.local_ip.text.trim().to_string();
                             if v.is_empty() {
@@ -1744,22 +1781,39 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                             .parse::<u16>()
                             .ok();
                         let kind = s.tunnel_form.kind;
-                        let mut tunnel = frpc_ctl::model::Tunnel::new(name, kind, local_port);
-                        tunnel.local_ip = local_ip;
-                        tunnel.remote_port = remote_port;
                         let sub = s.tunnel_form.subdomain.text.trim().to_string();
-                        if !sub.is_empty() {
-                            tunnel.subdomain = Some(sub);
-                        }
                         let secret = s.tunnel_form.secret.text.trim().to_string();
-                        if !secret.is_empty() {
-                            tunnel.secret_key = Some(secret);
-                        }
                         let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                        let mut tunnel = match &editing_name {
+                            Some(old) => {
+                                // 编辑时沿用原隧道，保留表单未暴露的字段（启用状态、transport 等）。
+                                match rt
+                                    .app
+                                    .servers
+                                    .iter()
+                                    .find(|x| x.id == sid)
+                                    .and_then(|x| x.tunnels.iter().find(|t| t.name == *old))
+                                    .cloned()
+                                {
+                                    Some(t) => t,
+                                    None => {
+                                        s.notice = Some("找不到要编辑的隧道".to_string());
+                                        return;
+                                    }
+                                }
+                            }
+                            None => frpc_ctl::model::Tunnel::new(name, kind, local_port),
+                        };
+                        tunnel.proxy_type = kind;
+                        tunnel.local_ip = local_ip;
+                        tunnel.local_port = local_port;
+                        tunnel.remote_port = remote_port;
+                        tunnel.subdomain = if sub.is_empty() { None } else { Some(sub) };
+                        tunnel.secret_key = if secret.is_empty() { None } else { Some(secret) };
                         match rt.upsert_tunnel(&sid, &tunnel) {
                             Ok(()) => {
                                 s.notice = Some("隧道已保存（无需重启 frpc）".to_string());
-                                s.show_tunnel_form = false;
+                                s.close_tunnel_form();
                             }
                             Err(e) => s.notice = Some(format!("保存失败：{e}")),
                         }

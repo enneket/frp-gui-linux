@@ -131,6 +131,8 @@ pub struct AppState {
     pub show_tunnel_form: bool,
     /// 正在编辑的服务器 id；为空表示表单用于新增。
     pub editing_server: Option<String>,
+    /// 正在编辑的隧道名称（原名，作为主键）；为空表示表单用于新增。
+    pub editing_tunnel: Option<String>,
     pub selected: Option<String>,
     /// 是否已安装开机自启单元。
     pub autostart: bool,
@@ -162,6 +164,7 @@ impl Default for AppState {
             show_server_form: false,
             show_tunnel_form: false,
             editing_server: None,
+            editing_tunnel: None,
             selected: None,
             autostart: autostart_enabled(),
             demo: false,
@@ -195,6 +198,39 @@ impl AppState {
         self.server_form = ServerForm::default();
         self.editing_server = None;
         self.show_server_form = true;
+    }
+
+    /// 关闭隧道表单并清除编辑态。
+    pub fn close_tunnel_form(&mut self) {
+        self.show_tunnel_form = false;
+        self.editing_tunnel = None;
+    }
+
+    /// 打开空白的新增隧道表单。
+    pub fn open_new_tunnel_form(&mut self) {
+        self.tunnel_form = TunnelForm::default();
+        self.editing_tunnel = None;
+        self.show_tunnel_form = true;
+    }
+
+    /// 打开编辑隧道表单，按现有隧道预填字段。
+    pub fn open_edit_tunnel_form(&mut self, tunnel: &frpc_ctl::model::Tunnel) {
+        self.tunnel_form = TunnelForm {
+            name: TextEdit::new(tunnel.name.clone()),
+            kind: tunnel.proxy_type,
+            local_ip: TextEdit::new(tunnel.local_ip.clone()),
+            local_port: TextEdit::new(tunnel.local_port.to_string()),
+            remote_port: TextEdit::new(
+                tunnel
+                    .remote_port
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
+            ),
+            subdomain: TextEdit::new(tunnel.subdomain.clone().unwrap_or_default()),
+            secret: TextEdit::new(tunnel.secret_key.clone().unwrap_or_default()),
+        };
+        self.editing_tunnel = Some(tunnel.name.clone());
+        self.show_tunnel_form = true;
     }
 
     /// 当前选中服务器的隧道列表。
