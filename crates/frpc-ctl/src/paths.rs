@@ -87,9 +87,9 @@ pub fn log_root() -> PathBuf {
     data_dir().join("logs")
 }
 
-/// 某实例的日志文件。
-pub fn log_path(server_id: &str) -> PathBuf {
-    log_root().join(format!("{server_id}.log"))
+/// 某实例的历史日志目录：每次启动 frpc 生成一份按时间戳命名的会话日志。
+pub fn logs_dir(server_id: &str) -> PathBuf {
+    log_root().join(server_id)
 }
 
 /// 确保目录存在（幂等）。

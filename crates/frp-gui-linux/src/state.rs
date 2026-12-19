@@ -10,7 +10,7 @@ use frpc_ctl::admin::{AdminClient, ProxyStatus};
 use frpc_ctl::binary::{BinaryManager, FRP_VERSION};
 use frpc_ctl::config::{self, FrpcConfig};
 use frpc_ctl::credentials::{random_admin_password, Credentials};
-use frpc_ctl::logs::{LogBuffer, LogHub};
+use frpc_ctl::logs::{LogBuffer, LogFileInfo, LogHub};
 use frpc_ctl::model::{AppConfig, ProxyType, ServerInstance, Tunnel};
 use frpc_ctl::paths;
 use frpc_ctl::process::{FrpcProcess, ProcessState};
@@ -25,6 +25,13 @@ pub enum Tab {
     Servers,
     Tunnels,
     Logs,
+}
+
+/// 日志页的子视图：本次运行 / 历史归档。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LogView {
+    Current,
+    History,
 }
 
 /// 连接状态。
@@ -129,6 +136,18 @@ pub struct AppState {
     pub autostart: bool,
     /// 无头截图的演示状态：置位后不再被运行时同步覆盖。
     pub demo: bool,
+    /// 日志页当前展示「本次日志」还是「之前日志」。
+    pub log_view: LogView,
+    /// 当前服务器已归档的历史日志文件列表（新→旧）。
+    pub history_files: Vec<LogFileInfo>,
+    /// 历史日志中选中的文件名。
+    pub selected_history: Option<String>,
+    /// 选中历史日志的内容（尾部若干行）。
+    pub history_lines: Vec<String>,
+    /// 历史日志保留天数的输入框。
+    pub retention_input: TextEdit,
+    /// 已同步的 frpc 会话序号；与运行时不符时清空本次日志。
+    pub logs_session: u64,
 }
 
 impl Default for AppState {
@@ -146,6 +165,12 @@ impl Default for AppState {
             selected: None,
             autostart: autostart_enabled(),
             demo: false,
+            log_view: LogView::Current,
+            history_files: Vec::new(),
+            selected_history: None,
+            history_lines: Vec::new(),
+            retention_input: TextEdit::new("7".to_string()),
+            logs_session: 0,
         }
     }
 }
@@ -200,6 +225,8 @@ pub struct Runtime {
     pub last_poll: Instant,
     pub restart_at: Option<Instant>,
     pub backoff_secs: u32,
+    /// frpc 会话序号：每次成功启动递增，界面据此判断何时清空「本次日志」。
+    pub session_seq: u64,
 }
 
 impl Runtime {
@@ -229,6 +256,7 @@ impl Runtime {
             last_poll: Instant::now() - Duration::from_secs(10),
             restart_at: None,
             backoff_secs: 1,
+            session_seq: 0,
         }
     }
 
@@ -327,12 +355,17 @@ impl Runtime {
             tracing::warn!("清理残留 frpc 失败：{e}");
         }
 
+        // 每次启动生成一份独立的会话日志文件；同时按保留天数清理过期归档。
+        let log_dir = paths::logs_dir(server_id);
+        let _ = frpc_ctl::logs::prune_older_than(&log_dir, self.app.log_retention_days, None);
+        let log_path =
+            frpc_ctl::logs::session_log_path(&log_dir, std::time::SystemTime::now());
         let proc = FrpcProcess::spawn(
             &binary,
             &cfg_path,
             buffer.clone(),
             hub,
-            Some(&paths::log_path(server_id)),
+            Some(&log_path),
         )?;
         let _ = frpc_ctl::process::write_pid(&cfg_path, proc.pid());
 
@@ -353,6 +386,7 @@ impl Runtime {
         self.admin_ok = false;
         self.restart_at = None;
         self.backoff_secs = 1;
+        self.session_seq += 1;
         Ok(())
     }
 
@@ -606,6 +640,104 @@ pub fn demo_logs_scene(s: &mut AppState) {
     s.tab = Tab::Logs;
 }
 
+/// 历史日志视图最多展示/读取的行数。
+const HISTORY_MAX_LINES: usize = 400;
+
+/// 界面当前选中服务器对应的历史日志目录 id。
+fn history_server_id(s: &AppState) -> Option<String> {
+    s.current().map(|v| v.instance.id.clone())
+}
+
+/// 切到「之前日志」：同步保留天数输入框并刷新历史文件列表。
+pub fn open_history(s: &mut AppState) {
+    s.log_view = LogView::History;
+    let days = runtime()
+        .lock()
+        .map(|rt| rt.app.log_retention_days)
+        .unwrap_or(7);
+    s.retention_input = TextEdit::new(days.to_string());
+    refresh_history(s);
+}
+
+/// 从磁盘重新枚举当前服务器的历史日志；选中文件仍在时保留选择，否则选最新一份。
+pub fn refresh_history(s: &mut AppState) {
+    let Some(id) = history_server_id(s) else {
+        s.history_files.clear();
+        s.selected_history = None;
+        s.history_lines.clear();
+        return;
+    };
+    let files = frpc_ctl::logs::list_files(&paths::logs_dir(&id));
+    let keep_selected = s
+        .selected_history
+        .as_ref()
+        .is_some_and(|name| files.iter().any(|f| &f.name == name));
+    s.history_files = files;
+    if keep_selected {
+        if let Some(name) = s.selected_history.clone() {
+            select_history(s, &name);
+        }
+    } else if let Some(name) = s.history_files.first().map(|f| f.name.clone()) {
+        select_history(s, &name);
+    } else {
+        s.selected_history = None;
+        s.history_lines.clear();
+    }
+}
+
+/// 读取一份历史日志的内容（最多 HISTORY_MAX_LINES 行）。
+pub fn select_history(s: &mut AppState, name: &str) {
+    let Some(info) = s
+        .history_files
+        .iter()
+        .find(|f| f.name == name)
+        .cloned()
+    else {
+        return;
+    };
+    s.selected_history = Some(info.name);
+    s.history_lines = frpc_ctl::logs::read_lines(&info.path, HISTORY_MAX_LINES);
+}
+
+/// 保存日志保留天数并立即清理当前服务器的过期日志。
+pub fn save_log_retention(s: &mut AppState) {
+    let days = match s.retention_input.text.trim().parse::<u32>() {
+        Ok(d) => d,
+        Err(_) => {
+            s.notice = Some("保留天数需为非负整数（0 表示永久保留）".to_string());
+            return;
+        }
+    };
+    let server_id = history_server_id(s);
+    let removed;
+    {
+        let mut rt = match runtime().lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let previous = rt.app.log_retention_days;
+        rt.app.log_retention_days = days;
+        if let Err(e) = frpc_ctl::model::save_app_config(&rt.app) {
+            rt.app.log_retention_days = previous;
+            s.notice = Some(format!("保存失败：{e}"));
+            return;
+        }
+        removed = match server_id {
+            Some(id) => frpc_ctl::logs::prune_older_than(&paths::logs_dir(&id), days, None),
+            None => 0,
+        };
+    }
+    s.notice = Some(if days == 0 {
+        "已保存：历史日志永久保留".to_string()
+    } else if removed > 0 {
+        format!("已保存：保留 {days} 天，清理了 {removed} 份过期日志")
+    } else {
+        format!("已保存：保留 {days} 天")
+    });
+    s.retention_input = TextEdit::new(days.to_string());
+    refresh_history(s);
+}
+
 /// 从运行时刷新界面状态；返回是否有变化。
 pub fn sync_state(state: &mut AppState) -> bool {
     // 演示状态是给截图用的固定内容，不接受运行时覆盖。
@@ -617,6 +749,13 @@ pub fn sync_state(state: &mut AppState) -> bool {
         Err(_) => return false,
     };
     let mut changed = false;
+
+    // 新一轮 frpc 会话开始（含托盘等其它入口启动）→「本次日志」从空白开始
+    if rt.log_rx.is_some() && state.logs_session != rt.session_seq {
+        state.logs.clear();
+        state.logs_session = rt.session_seq;
+        changed = true;
+    }
 
     // 日志增量
     if let Some(rx) = &rt.log_rx {

@@ -375,8 +375,12 @@ impl ServerInstance {
     }
 }
 
+fn default_log_retention_days() -> u32 {
+    7
+}
+
 /// 应用级配置（持久化到 `app.json`）。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub servers: Vec<ServerInstance>,
@@ -390,6 +394,23 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// 历史日志保留天数；0 表示永久保留。
+    #[serde(default = "default_log_retention_days")]
+    pub log_retention_days: u32,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            servers: Vec::new(),
+            selected_server: None,
+            auto_reconnect: false,
+            start_on_login: false,
+            minimize_to_tray: false,
+            close_to_tray: false,
+            log_retention_days: default_log_retention_days(),
+        }
+    }
 }
 
 /// 读取应用配置；不存在时返回默认配置。

@@ -64,11 +64,13 @@ impl FrpcProcess {
             .spawn()
             .with_context(|| format!("启动 frpc: {}", binary.display()))?;
 
+        // stdout / stderr 都落到同一份会话日志文件；两路共享一个句柄，按行加锁写入。
+        let log_file = Arc::new(Mutex::new(logs::LogFile::open(log_path)));
         if let Some(out) = child.stdout.take() {
-            logs::pump(out, "out", hub.clone(), buffer.clone(), logs::LogFile::open(log_path));
+            logs::pump(out, "out", hub.clone(), buffer.clone(), log_file.clone());
         }
         if let Some(err) = child.stderr.take() {
-            logs::pump(err, "err", hub.clone(), buffer.clone(), logs::LogFile::open(None));
+            logs::pump(err, "err", hub.clone(), buffer.clone(), log_file.clone());
         }
 
         Ok(Self {

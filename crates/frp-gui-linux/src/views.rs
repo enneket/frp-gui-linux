@@ -8,7 +8,7 @@ use rune::{col, el, icon, rich, row, text, text_input, Align, ChromeInsets, Colo
 
 use frpc_ctl::model::ProxyType;
 
-use crate::state::{AppState, ConnState, Tab};
+use crate::state::{AppState, ConnState, LogView, Tab};
 
 // ---------- 图标（20pt 网格，线宽 1.5，随元素颜色着色） ----------
 
@@ -630,7 +630,10 @@ fn main_panel(s: &AppState, p: Paint) -> El {
         ),
         Tab::Logs => (
             "日志",
-            format!("共 {} 行 · 实时跟随 frpc 输出", s.logs.len()),
+            match s.log_view {
+                LogView::Current => format!("本次运行 · 共 {} 行 · 实时跟随 frpc 输出", s.logs.len()),
+                LogView::History => format!("历史归档 · 共 {} 份", s.history_files.len()),
+            },
         ),
     };
 
@@ -1768,22 +1771,252 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
 // ---------- 日志 ----------
 
 fn logs(s: &AppState, p: Paint) -> El {
+    let switch = row()
+        .gap(4.0)
+        .child(log_view_tab(
+            p,
+            "本次日志",
+            s.log_view == LogView::Current,
+            "btn-log-current",
+            |s: &mut AppState| {
+                s.log_view = LogView::Current;
+            },
+        ))
+        .child(log_view_tab(
+            p,
+            "之前日志",
+            s.log_view == LogView::History,
+            "btn-log-history",
+            |s: &mut AppState| {
+                crate::state::open_history(s);
+            },
+        ));
+
+    let content = match s.log_view {
+        LogView::Current => current_logs(s, p),
+        LogView::History => history_logs(s, p),
+    };
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0)
+        .child(switch)
+        .child(content)
+}
+
+/// 日志页的切换标签（本次日志 / 之前日志）。
+fn log_view_tab(
+    p: Paint,
+    label: &str,
+    active: bool,
+    key: &str,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(30.0)
+        .px(12.0)
+        .center()
+        .radius(8.0)
+        .fill(if active {
+            p.accent.alpha(0.14)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if active {
+            Color::TRANSPARENT
+        } else {
+            p.t.hover
+        })
+        .press(p.t.press)
+        .press_scale(0.98)
+        .motion(tok::motion::SNAPPY)
+        .on_press(on_press)
+        .child(
+            text(label.to_string())
+                .font(if active { CAPTION_MED } else { CAPTION })
+                .color(if active { p.accent } else { p.t.text_secondary })
+                .a11y_hidden(),
+        )
+}
+
+/// 本次运行日志：内存中的实时输出。
+fn current_logs(s: &AppState, p: Paint) -> El {
     if s.logs.is_empty() {
         return empty_state(
             p,
             &ICON_LOGS,
             "暂无日志",
-            "启动 frpc 后，这里会实时显示它的输出。",
+            "启动 frpc 后，这里会实时显示本次运行的输出。",
             None,
         );
     }
+    log_card(p, &s.logs, true)
+}
+
+/// 之前日志：落盘的历史会话日志文件 + 保留天数设置。
+fn history_logs(s: &AppState, p: Paint) -> El {
+    let days_input = style_input(
+        p,
+        text_input(&s.retention_input, INPUT_FONT),
+        "log-retention-days",
+        "日志保留天数",
+        "例如 7",
+    )
+    .on_edit(|s: &mut AppState| &mut s.retention_input)
+    .w(72.0);
+    let toolbar = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("保留天数（0=永久）")
+                .font(CAPTION)
+                .color(p.t.text_secondary)
+                .a11y_hidden(),
+        )
+        .child(days_input)
+        .child(button(
+            p,
+            Tone::Secondary,
+            30.0,
+            "btn-save-log-retention",
+            "保存",
+            None,
+            crate::state::save_log_retention,
+        ))
+        .child(button(
+            p,
+            Tone::Secondary,
+            30.0,
+            "btn-refresh-history",
+            "刷新",
+            None,
+            crate::state::refresh_history,
+        ));
+
+    if s.history_files.is_empty() {
+        return col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(12.0)
+            .child(toolbar)
+            .child(empty_state(
+                p,
+                &ICON_LOGS,
+                "暂无历史日志",
+                "每次启动 frpc 都会生成一份按时间命名的日志，超过保留天数会自动清理。",
+                None,
+            ));
+    }
+
+    let mut list = card(p)
+        .w(280.0)
+        .min_h(0.0)
+        .padding(6.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default());
+    for file in &s.history_files {
+        let active = s.selected_history.as_deref() == Some(file.name.as_str());
+        let name = file.name.clone();
+        list = list.child(history_file_row(
+            p,
+            file,
+            active,
+            move |s: &mut AppState| crate::state::select_history(s, &name),
+        ));
+    }
+
+    let body = if s.history_lines.is_empty() {
+        card(p)
+            .padding(14.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .center()
+            .child(
+                text(if s.selected_history.is_some() {
+                    "该日志文件为空"
+                } else {
+                    "选择左侧的一份历史日志查看内容"
+                })
+                .font(CAPTION)
+                .color(p.t.text_secondary),
+            )
+    } else {
+        log_card(p, &s.history_lines, false)
+    };
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(12.0)
+        .child(toolbar)
+        .child(row().w_full().grow(1.0).min_h(0.0).gap(12.0).child(list).child(body))
+}
+
+/// 左侧历史文件列表中的一行。
+fn history_file_row(
+    p: Paint,
+    file: &frpc_ctl::logs::LogFileInfo,
+    active: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    row()
+        .key(format!("history-{}", file.name))
+        .role("button")
+        .label(format!("{} {}", file.time_label(), file.size_label()))
+        .focusable(true)
+        .w_full()
+        .h(44.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if active {
+            p.accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .press_scale(0.99)
+        .motion(tok::motion::SNAPPY)
+        .on_press(on_press)
+        .child(
+            col()
+                .grow(1.0)
+                .gap(1.0)
+                .child(
+                    text(file.time_label())
+                        .font(CAPTION_MED)
+                        .color(if active { p.accent } else { p.t.text })
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(file.size_label())
+                        .font(CAPTION)
+                        .color(p.t.text_secondary)
+                        .a11y_hidden(),
+                ),
+        )
+}
+
+/// 日志内容卡片：本次日志按实时跟随展示，历史日志展示选中文件内容。
+fn log_card(p: Paint, lines: &[String], live: bool) -> El {
     let mut body = card(p)
         .padding(14.0)
         .gap(3.0)
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default());
-    for line in s.logs.iter().rev().take(400).rev() {
+    let take = if live { 400 } else { lines.len() };
+    for line in lines.iter().rev().take(take).rev() {
         body = body.child(log_line(p, line));
     }
     body
