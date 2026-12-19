@@ -16,7 +16,7 @@ use frpc_ctl::paths;
 use frpc_ctl::process::{FrpcProcess, ProcessState};
 use frpc_ctl::store::{StoreClient, StoreFile};
 use rune::credentials::Credentials as Keyring;
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 
 /// 左侧导航的四个页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,6 +125,8 @@ pub struct AppState {
     pub servers: Vec<ServerView>,
     pub logs: Vec<String>,
     pub notice: Option<String>,
+    /// 提示条计时：已安排自动消失的提示文本与截止时刻（秒，取窗口时钟）。
+    pub notice_timer: Option<(String, f64)>,
     pub server_form: ServerForm,
     pub tunnel_form: TunnelForm,
     pub show_server_form: bool,
@@ -159,6 +161,7 @@ impl Default for AppState {
             servers: Vec::new(),
             logs: Vec::new(),
             notice: None,
+            notice_timer: None,
             server_form: ServerForm::default(),
             tunnel_form: TunnelForm::default(),
             show_server_form: false,
@@ -790,6 +793,44 @@ pub fn save_log_retention(s: &mut AppState) {
     });
     s.retention_input = TextEdit::new(days.to_string());
     refresh_history(s);
+}
+
+/// 提示条自动消失前停留的秒数。
+const NOTICE_SECS: f64 = 4.0;
+
+/// 每帧轮询入口：同步运行时状态，并让提示条到点自动消失。
+pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
+    let changed = sync_state(state);
+    let expired = tick_notice(state, tx);
+    changed || expired
+}
+
+/// 提示条到点自动消失；提示内容变化时重新计时。
+fn tick_notice(state: &mut AppState, tx: &mut Tx) -> bool {
+    // 演示状态是给截图用的固定内容，不自动清提示。
+    if state.demo {
+        return false;
+    }
+    let Some(text) = state.notice.clone() else {
+        state.notice_timer = None;
+        return false;
+    };
+    let now = tx.clock();
+    let due = match &state.notice_timer {
+        Some((shown, due)) if *shown == text => *due,
+        _ => {
+            let due = now + NOTICE_SECS;
+            state.notice_timer = Some((text, due));
+            tx.wake_at(due);
+            return false;
+        }
+    };
+    if now < due {
+        return false;
+    }
+    state.notice = None;
+    state.notice_timer = None;
+    true
 }
 
 /// 从运行时刷新界面状态；返回是否有变化。

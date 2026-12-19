@@ -47,7 +47,7 @@ fn main() {
     spec.families = ("Inter, Noto Sans CJK SC", "ui-monospace, Noto Sans Mono CJK SC");
 
     // 每帧把运行时（进程状态、日志、隧道状态）同步进界面状态。
-    spec.poll = Some(|s, _dt, _tx| state::sync_state(s));
+    spec.poll = Some(|s, _dt, tx| state::poll_state(s, tx));
 
     // 无头截图用的场景：--scene demo 可以渲染出有内容的界面。
     spec.scenes = &[
