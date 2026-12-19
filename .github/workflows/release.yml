@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码（含完整历史与 tag，用于生成 changelog）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 安装系统构建依赖
+        run: sudo ./scripts/bootstrap.sh --with-build-tools
+
+      - name: 打包 deb
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          export VERSION
+          echo "deb 版本：${VERSION}"
+          chmod +x scripts/*.sh
+          ./scripts/package-deb.sh
+          DEB="target/deb/frp-gui-linux_${VERSION}_amd64.deb"
+          test -f "$DEB"
+          ls -lh "$DEB"
+
+      - name: 生成 changelog
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${TAG}"
+          else
+            RANGE="$TAG"
+          fi
+          echo "变更范围：${RANGE}"
+
+          NOTES="release-notes.md"
+          {
+            echo "## 变更内容"
+            echo
+            git log --no-merges --reverse --pretty=format:'%s' "$RANGE" | awk '
+              BEGIN {
+                n = 0
+                split("feat 新功能|fix 修复|docs 文档|refactor 重构|perf 性能|test 测试|ci 持续集成|build 构建|chore 杂项", order, "|")
+              }
+              function section(k, title) {
+                if (!(k in seen)) { seen[k] = 1; keys[++n] = k; titles[k] = title }
+                lines[k] = lines[k] "- " $0 "\n"
+              }
+              {
+                type = ""
+                if (match($0, /^[a-zA-Z]+(\([^)]*\))?!?:/)) {
+                  type = $0
+                  sub(/\(.*|!?:.*/, "", type)
+                  type = tolower(type)
+                }
+                found = 0
+                for (i = 1; i <= 9; i++) {
+                  split(order[i], p, " ")
+                  if (type == p[1]) { section(p[1], p[2]); found = 1; break }
+                }
+                if (!found) section("other", "其他")
+              }
+              END {
+                for (i = 1; i <= n; i++) {
+                  k = keys[i]
+                  print "### " titles[k]
+                  printf "%s", lines[k]
+                  print ""
+                }
+              }'
+          } > "$NOTES"
+
+          # 没有任何提交时给个占位，避免空的 changelog
+          if ! grep -q '^- ' "$NOTES"; then
+            printf '## 变更内容\n\n- 维护性更新\n\n' > "$NOTES"
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            printf '\n**完整变更**：https://github.com/%s/compare/%s...%s\n' "$REPO" "$PREV_TAG" "$TAG" >> "$NOTES"
+          fi
+          echo "----- release notes -----"
+          cat "$NOTES"
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: target/deb/frp-gui-linux_*.deb
+          fail_on_unmatched_files: true

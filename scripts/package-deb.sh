@@ -10,7 +10,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+# 默认取 workspace 版本；CI 发布时可用环境变量 VERSION 指定（如 tag 版本）。
+VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
 ARCH="$(dpkg --print-architecture)"
 OUT="$ROOT/target/deb"
 STAGE="$OUT/frp-gui-linux_${VERSION}_${ARCH}"
