@@ -27,7 +27,7 @@ pub enum Tab {
     Logs,
 }
 
-/// 日志页的子视图：本次运行 / 历史归档。
+/// 日志页的子视图：本次日志 / 归档日志。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LogView {
     Current,
@@ -136,15 +136,15 @@ pub struct AppState {
     pub autostart: bool,
     /// 无头截图的演示状态：置位后不再被运行时同步覆盖。
     pub demo: bool,
-    /// 日志页当前展示「本次日志」还是「之前日志」。
+    /// 日志页当前展示「本次日志」还是「归档日志」。
     pub log_view: LogView,
-    /// 当前服务器已归档的历史日志文件列表（新→旧）。
+    /// 当前服务器按天归档的日志文件列表（新→旧）。
     pub history_files: Vec<LogFileInfo>,
-    /// 历史日志中选中的文件名。
+    /// 归档日志中选中的文件名。
     pub selected_history: Option<String>,
-    /// 选中历史日志的内容（尾部若干行）。
+    /// 选中归档日志的内容（尾部若干行）。
     pub history_lines: Vec<String>,
-    /// 历史日志保留天数的输入框。
+    /// 归档日志保留天数的输入框。
     pub retention_input: TextEdit,
     /// 已同步的 frpc 会话序号；与运行时不符时清空本次日志。
     pub logs_session: u64,
@@ -355,17 +355,15 @@ impl Runtime {
             tracing::warn!("清理残留 frpc 失败：{e}");
         }
 
-        // 每次启动生成一份独立的会话日志文件；同时按保留天数清理过期归档。
+        // 日志按天归档（同一天多次启动追加到同一份文件）；同时按保留天数清理过期归档。
         let log_dir = paths::logs_dir(server_id);
         let _ = frpc_ctl::logs::prune_older_than(&log_dir, self.app.log_retention_days, None);
-        let log_path =
-            frpc_ctl::logs::session_log_path(&log_dir, std::time::SystemTime::now());
         let proc = FrpcProcess::spawn(
             &binary,
             &cfg_path,
             buffer.clone(),
             hub,
-            Some(&log_path),
+            Some(&log_dir),
         )?;
         let _ = frpc_ctl::process::write_pid(&cfg_path, proc.pid());
 
@@ -640,15 +638,15 @@ pub fn demo_logs_scene(s: &mut AppState) {
     s.tab = Tab::Logs;
 }
 
-/// 历史日志视图最多展示/读取的行数。
+/// 归档日志视图最多展示/读取的行数。
 const HISTORY_MAX_LINES: usize = 400;
 
-/// 界面当前选中服务器对应的历史日志目录 id。
+/// 界面当前选中服务器对应的归档日志目录 id。
 fn history_server_id(s: &AppState) -> Option<String> {
     s.current().map(|v| v.instance.id.clone())
 }
 
-/// 切到「之前日志」：同步保留天数输入框并刷新历史文件列表。
+/// 切到「归档日志」：同步保留天数输入框并刷新归档文件列表。
 pub fn open_history(s: &mut AppState) {
     s.log_view = LogView::History;
     let days = runtime()
@@ -659,7 +657,7 @@ pub fn open_history(s: &mut AppState) {
     refresh_history(s);
 }
 
-/// 从磁盘重新枚举当前服务器的历史日志；选中文件仍在时保留选择，否则选最新一份。
+/// 从磁盘重新枚举当前服务器的归档日志；选中文件仍在时保留选择，否则选最新一份。
 pub fn refresh_history(s: &mut AppState) {
     let Some(id) = history_server_id(s) else {
         s.history_files.clear();
@@ -685,7 +683,7 @@ pub fn refresh_history(s: &mut AppState) {
     }
 }
 
-/// 读取一份历史日志的内容（最多 HISTORY_MAX_LINES 行）。
+/// 读取一份归档日志的内容（最多 HISTORY_MAX_LINES 行）。
 pub fn select_history(s: &mut AppState, name: &str) {
     let Some(info) = s
         .history_files
@@ -728,7 +726,7 @@ pub fn save_log_retention(s: &mut AppState) {
         };
     }
     s.notice = Some(if days == 0 {
-        "已保存：历史日志永久保留".to_string()
+        "已保存：归档日志永久保留".to_string()
     } else if removed > 0 {
         format!("已保存：保留 {days} 天，清理了 {removed} 份过期日志")
     } else {

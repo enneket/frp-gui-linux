@@ -87,28 +87,50 @@ impl LogHub {
     }
 }
 
-/// 日志落盘器（追加写）。
+/// 按天归档的日志落盘器（追加写）。
+///
+/// 写入时会检查本地日期，跨天后自动切换到新一天的文件（`YYYYMMDD.log`）。
 pub struct LogFile {
+    dir: Option<PathBuf>,
+    day: String,
     file: Option<std::fs::File>,
 }
 
 impl LogFile {
-    /// 打开日志文件；路径为 `None` 时创建一个丢弃全部写入的实例。
-    pub fn open(path: Option<&Path>) -> Self {
-        let file = path.and_then(|p| {
-            if let Some(parent) = p.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .ok()
-        });
-        Self { file }
+    /// 打开 `dir` 下当天的归档文件；`dir` 为 `None` 时创建丢弃全部写入的实例。
+    pub fn open(dir: Option<&Path>) -> Self {
+        let mut log = Self {
+            dir: dir.map(Path::to_path_buf),
+            day: String::new(),
+            file: None,
+        };
+        log.rotate_if_needed(&SystemTime::now());
+        log
+    }
+
+    /// 跨天后重新打开当天文件；打开失败时保留丢弃写入的行为。
+    fn rotate_if_needed(&mut self, now: &SystemTime) {
+        let Some(dir) = self.dir.as_deref() else {
+            return;
+        };
+        let day = day_stamp(*now);
+        if day == self.day && self.file.is_some() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join(format!("{day}.log"));
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        self.day = day;
     }
 
     pub fn write_line(&mut self, line: &str) {
+        if self.dir.is_some() {
+            self.rotate_if_needed(&SystemTime::now());
+        }
         if let Some(f) = self.file.as_mut() {
             let _ = writeln!(f, "{line}");
             let _ = f.flush();
@@ -142,7 +164,7 @@ pub fn pump<R: std::io::Read + Send + 'static>(
     })
 }
 
-/// 一份已归档的历史日志（某次 frpc 运行的会话日志文件）。
+/// 一份已归档的按天日志（一天的 frpc 输出文件）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogFileInfo {
     pub name: String,
@@ -224,27 +246,20 @@ pub fn format_time(t: SystemTime) -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
-/// 会话日志文件名的时间戳，形如 `20261219-162001`。
-pub fn session_stamp(t: SystemTime) -> String {
-    let (y, mo, d, h, mi, s) = local_parts(unix_secs(t));
-    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
+/// 归档日志文件名里的日期戳，形如 `20261219`。
+fn day_stamp(t: SystemTime) -> String {
+    let (y, mo, d, _, _, _) = local_parts(unix_secs(t));
+    format!("{y:04}{mo:02}{d:02}")
 }
 
-/// 为一次新的 frpc 运行生成日志文件路径；同秒重名时追加序号。
+/// 某一天的归档日志路径：`<dir>/YYYYMMDD.log`。
 ///
 /// 目录不存在时由调用方或 `LogFile::open` 创建。
-pub fn session_log_path(dir: &Path, now: SystemTime) -> PathBuf {
-    let stamp = session_stamp(now);
-    let mut candidate = dir.join(format!("{stamp}.log"));
-    let mut n = 1;
-    while candidate.exists() {
-        candidate = dir.join(format!("{stamp}-{n}.log"));
-        n += 1;
-    }
-    candidate
+pub fn daily_log_path(dir: &Path, now: SystemTime) -> PathBuf {
+    dir.join(format!("{}.log", day_stamp(now)))
 }
 
-/// 枚举目录下的历史日志文件，按修改时间从新到旧排序。
+/// 枚举目录下的归档日志文件，按修改时间从新到旧排序。
 pub fn list_files(dir: &Path) -> Vec<LogFileInfo> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -290,7 +305,7 @@ pub fn read_lines(path: &Path, max_lines: usize) -> Vec<String> {
 /// 删除 `dir` 下修改时间早于 `retention_days` 天前的日志文件，返回删除数量。
 ///
 /// * `retention_days == 0` 表示永久保留，不删除任何文件。
-/// * `keep` 指定的文件（正在写入的当前会话日志）永远不删。
+/// * `keep` 指定的文件（正在写入的当日归档日志）永远不删。
 pub fn prune_older_than(dir: &Path, retention_days: u32, keep: Option<&Path>) -> usize {
     if retention_days == 0 {
         return 0;

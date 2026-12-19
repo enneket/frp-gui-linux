@@ -632,7 +632,7 @@ fn main_panel(s: &AppState, p: Paint) -> El {
             "日志",
             match s.log_view {
                 LogView::Current => format!("本次运行 · 共 {} 行 · 实时跟随 frpc 输出", s.logs.len()),
-                LogView::History => format!("历史归档 · 共 {} 份", s.history_files.len()),
+                LogView::History => format!("归档日志 · 共 {} 份", s.history_files.len()),
             },
         ),
     };
@@ -1784,7 +1784,7 @@ fn logs(s: &AppState, p: Paint) -> El {
         ))
         .child(log_view_tab(
             p,
-            "之前日志",
+            "归档日志",
             s.log_view == LogView::History,
             "btn-log-history",
             |s: &mut AppState| {
@@ -1805,7 +1805,7 @@ fn logs(s: &AppState, p: Paint) -> El {
         .child(content)
 }
 
-/// 日志页的切换标签（本次日志 / 之前日志）。
+/// 日志页的切换标签（本次日志 / 归档日志）。
 fn log_view_tab(
     p: Paint,
     label: &str,
@@ -1858,7 +1858,7 @@ fn current_logs(s: &AppState, p: Paint) -> El {
     log_card(p, &s.logs, true)
 }
 
-/// 之前日志：落盘的历史会话日志文件 + 保留天数设置。
+/// 归档日志：按天落盘的日志文件 + 保留天数设置。
 fn history_logs(s: &AppState, p: Paint) -> El {
     let days_input = style_input(
         p,
@@ -1909,8 +1909,8 @@ fn history_logs(s: &AppState, p: Paint) -> El {
             .child(empty_state(
                 p,
                 &ICON_LOGS,
-                "暂无历史日志",
-                "每次启动 frpc 都会生成一份按时间命名的日志，超过保留天数会自动清理。",
+                "暂无归档日志",
+                "同一天的 frpc 输出写入同一份按日期命名的日志，超过保留天数会自动清理。",
                 None,
             ));
     }
@@ -1942,7 +1942,7 @@ fn history_logs(s: &AppState, p: Paint) -> El {
                 text(if s.selected_history.is_some() {
                     "该日志文件为空"
                 } else {
-                    "选择左侧的一份历史日志查看内容"
+                    "选择左侧的一份归档日志查看内容"
                 })
                 .font(CAPTION)
                 .color(p.t.text_secondary),
@@ -1960,7 +1960,7 @@ fn history_logs(s: &AppState, p: Paint) -> El {
         .child(row().w_full().grow(1.0).min_h(0.0).gap(12.0).child(list).child(body))
 }
 
-/// 左侧历史文件列表中的一行。
+/// 左侧归档文件列表中的一行。
 fn history_file_row(
     p: Paint,
     file: &frpc_ctl::logs::LogFileInfo,
@@ -2007,7 +2007,7 @@ fn history_file_row(
         )
 }
 
-/// 日志内容卡片：本次日志按实时跟随展示，历史日志展示选中文件内容。
+/// 日志内容卡片：本次日志按实时跟随展示，归档日志展示选中文件内容。
 fn log_card(p: Paint, lines: &[String], live: bool) -> El {
     let mut body = card(p)
         .padding(14.0)

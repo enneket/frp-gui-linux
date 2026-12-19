@@ -394,7 +394,7 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    /// 历史日志保留天数；0 表示永久保留。
+    /// 归档日志保留天数；0 表示永久保留。
     #[serde(default = "default_log_retention_days")]
     pub log_retention_days: u32,
 }

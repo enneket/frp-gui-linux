@@ -12,7 +12,7 @@ frp **客户端**（frpc）的 Linux 桌面图形界面，用 Rust + [Rune](http
 - **隧道管理**：增删改隧道（tcp / udp / http / https / stcp / xtcp / sudp / tcpmux），本地端口、公网端口、子域名、SecretKey，支持逐条启用 / 停用。
 - **热生效**：隧道变更走 frp v0.72 的 store 接口（`/api/store/proxies`），**不需要重启 frpc**；store API 不可用时自动降级为「写 store.json + `/api/reload`」。
 - **启停与状态**：启动/停止 frpc，区分「连接中 / 已连接 / 重连中 / 失败」，逐条隧道显示运行状态与错误。
-- **日志**：分「本次日志」与「之前日志」两个视图。本次日志实时跟随 frpc 输出（内存保留最近 5000 行）；之前日志按次归档，每次启动 frpc 生成一份带时间戳的日志文件，保留天数可配置（默认 7 天，0 表示永久保留），到期自动清理。
+- **日志**：分「本次日志」与「归档日志」两个视图。本次日志实时跟随 frpc 输出（内存保留最近 5000 行）；归档日志按天归档，同一天的 frpc 输出写入同一份带日期的日志文件，保留天数可配置（默认 7 天，0 表示永久保留），到期自动清理。
 - **系统托盘**：应用图标（运行中镜筒绿色、停止灰色）；菜单可启停、显示窗口、退出。关闭窗口后进程留在托盘。
 - **开机自启**：用 `systemd --user` 单元，免密。
 - **凭据**：token 优先存系统钥匙串（Secret Service），不可用时降级为 0600 权限文件，不阻断使用。
@@ -120,7 +120,7 @@ FRP_BIN_DIR=/tmp/frp-e2e ./scripts/dev.sh test -p frpc-ctl --test e2e
 2. **概览** 页 → 「启动」。状态从「连接中」变成「已连接」即表示 frpc 已连上 frps。
 3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名）。
    保存后隧道立刻生效，不用重启 frpc。
-4. **日志** 页看本次 frpc 实时输出；切到「之前日志」可查看历次运行的归档日志，并设置保留天数。
+4. **日志** 页看本次 frpc 实时输出；切到「归档日志」可按天查看归档日志，并设置保留天数。
 
 deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/frpc`，不进 PATH，
 不会和系统自带的 `frpc` 命令冲突），安装后即可直接启动。
@@ -135,7 +135,7 @@ deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/f
 | 凭据（钥匙串不可用时） | `~/.config/frp-gui-linux/credentials`（0600） |
 | 每台服务器生成的 frpc 配置 | `~/.config/frp-gui-linux/servers/<id>/frpc.toml`（0600） |
 | frpc store 文件 | `~/.config/frp-gui-linux/servers/<id>/store.json` |
-| 历史日志（每次启动一份） | `~/.local/share/frp-gui-linux/logs/<id>/<YYYYMMDD-HHMMSS>.log` |
+| 归档日志（按天一份） | `~/.local/share/frp-gui-linux/logs/<id>/<YYYYMMDD>.log` |
 | 下载的 frpc 二进制 | `~/.local/share/frp-gui-linux/bin/<版本>/frpc` |
 | 下载中的临时文件（断点续传用） | `~/.local/share/frp-gui-linux/download/` |
 | 开机自启单元 | `~/.config/systemd/user/frp-gui-linux.service` |
@@ -184,7 +184,7 @@ crates/
     src/config.rs       frpc.toml 渲染与原子写
     src/binary.rs       frpc 下载与 sha256 校验
     src/credentials.rs  凭据文件存取
-    src/logs.rs         日志缓冲、订阅与会话归档
+    src/logs.rs         日志缓冲、订阅与按天归档
     src/process.rs      子进程管理（进程组，退出即回收）
     src/admin.rs        frpc admin API 客户端
     src/store.rs        store API / store 文件

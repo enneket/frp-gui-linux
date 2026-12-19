@@ -34,7 +34,7 @@ impl FrpcProcess {
         config_path: &Path,
         buffer: Arc<Mutex<LogBuffer>>,
         hub: LogHub,
-        log_path: Option<&Path>,
+        log_dir: Option<&Path>,
     ) -> Result<Self> {
         let mut cmd = Command::new(binary);
         cmd.arg("-c")
@@ -64,8 +64,8 @@ impl FrpcProcess {
             .spawn()
             .with_context(|| format!("启动 frpc: {}", binary.display()))?;
 
-        // stdout / stderr 都落到同一份会话日志文件；两路共享一个句柄，按行加锁写入。
-        let log_file = Arc::new(Mutex::new(logs::LogFile::open(log_path)));
+        // stdout / stderr 都落到当天的归档日志文件；两路共享一个句柄，按行加锁写入。
+        let log_file = Arc::new(Mutex::new(logs::LogFile::open(log_dir)));
         if let Some(out) = child.stdout.take() {
             logs::pump(out, "out", hub.clone(), buffer.clone(), log_file.clone());
         }
