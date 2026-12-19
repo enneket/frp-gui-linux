@@ -651,7 +651,11 @@ fn main_panel(s: &AppState, p: Paint) -> El {
                 Some(&ICON_PLUS)
             },
             |s: &mut AppState| {
-                s.show_server_form = !s.show_server_form;
+                if s.show_server_form {
+                    s.close_server_form();
+                } else {
+                    s.open_new_server_form();
+                }
             },
         )],
         Tab::Tunnels if s.current().is_some() => vec![button(
@@ -746,7 +750,7 @@ fn overview(s: &AppState, p: Paint) -> El {
                     Some(&ICON_PLUS),
                     |s: &mut AppState| {
                         s.tab = Tab::Servers;
-                        s.show_server_form = true;
+                        s.open_new_server_form();
                     },
                 )),
             ));
@@ -1025,8 +1029,15 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
     let id_for_start = id.clone();
     let id_for_select = id.clone();
     let id_for_tunnels = id.clone();
+    let id_for_edit = id.clone();
     let key_start = id.clone();
     let key_select = id.clone();
+    let key_edit = id.clone();
+    let edit_name = instance.name.clone();
+    let edit_addr = instance.server_addr.clone();
+    let edit_port = instance.server_port;
+    let edit_protocol = instance.transport_protocol.clone();
+    let edit_tls = instance.transport_tls;
     let name = instance.name.clone();
     let addr = format!("{}:{}", instance.server_addr, instance.server_port);
     let status = view.conn.label();
@@ -1116,6 +1127,27 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
             p,
             Tone::Secondary,
             28.0,
+            format!("btn-server-edit-{key_edit}"),
+            "编辑",
+            None,
+            move |s: &mut AppState| {
+                s.server_form = crate::state::ServerForm {
+                    name: rune::TextEdit::new(edit_name.clone()),
+                    addr: rune::TextEdit::new(edit_addr.clone()),
+                    port: rune::TextEdit::new(edit_port.to_string()),
+                    token: rune::TextEdit::default(),
+                    protocol: rune::TextEdit::new(edit_protocol.clone()),
+                    tls: edit_tls,
+                };
+                s.editing_server = Some(id_for_edit.clone());
+                s.selected = Some(id_for_edit.clone());
+                s.show_server_form = true;
+            },
+        ))
+        .child(button(
+            p,
+            Tone::Secondary,
+            28.0,
             format!("btn-server-tunnels-{key_select}"),
             "管理隧道",
             None,
@@ -1127,6 +1159,7 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
 }
 
 fn server_form(s: &AppState, p: Paint) -> El {
+    let editing = s.editing_server.is_some();
     let name_input = style_input(
         p,
         text_input(&s.server_form.name, INPUT_FONT),
@@ -1156,7 +1189,11 @@ fn server_form(s: &AppState, p: Paint) -> El {
         text_input(&s.server_form.token, INPUT_FONT),
         "srv-token",
         "Token",
-        "与 frps 的 auth.token 一致",
+        if editing {
+            "留空则保持原 Token 不变"
+        } else {
+            "与 frps 的 auth.token 一致"
+        },
     )
     .on_edit(|s: &mut AppState| &mut s.server_form.token);
     let proto_input = style_input(
@@ -1210,7 +1247,15 @@ fn server_form(s: &AppState, p: Paint) -> El {
         .key("server-form")
         .padding(18.0)
         .gap(14.0)
-        .child(text("添加 frps 服务器").font(TITLE).color(p.t.text))
+        .child(
+            text(if editing {
+                "编辑 frps 服务器"
+            } else {
+                "添加 frps 服务器"
+            })
+            .font(TITLE)
+            .color(p.t.text),
+        )
         .child(
             row()
                 .w_full()
@@ -1240,7 +1285,7 @@ fn server_form(s: &AppState, p: Paint) -> El {
                     "取消",
                     None,
                     |s: &mut AppState| {
-                        s.show_server_form = false;
+                        s.close_server_form();
                     },
                 ))
                 .child(button(
@@ -1273,20 +1318,60 @@ fn server_form(s: &AppState, p: Paint) -> El {
                                 p
                             }
                         };
-                        let id = frpc_ctl::model::ServerInstance::derive_id(&addr, port);
-                        let mut instance =
-                            frpc_ctl::model::ServerInstance::new(id, label, addr);
-                        instance.server_port = port;
-                        instance.transport_protocol = proto;
-                        instance.transport_tls = s.server_form.tls;
+                        let tls = s.server_form.tls;
                         let token = s.server_form.token.text.trim().to_string();
+                        let editing_id = s.editing_server.clone();
                         let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                        match rt.upsert_server(instance, Some(token)) {
-                            Ok(()) => {
-                                s.notice = Some("服务器已保存".to_string());
-                                s.show_server_form = false;
+                        if let Some(edit_id) = editing_id {
+                            // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
+                            let Some(mut instance) = rt
+                                .app
+                                .servers
+                                .iter()
+                                .find(|x| x.id == edit_id)
+                                .cloned()
+                            else {
+                                s.notice = Some("找不到要编辑的服务器".to_string());
+                                return;
+                            };
+                            instance.name = label;
+                            instance.server_addr = addr;
+                            instance.server_port = port;
+                            instance.transport_protocol = proto;
+                            instance.transport_tls = tls;
+                            let token = if token.is_empty() { None } else { Some(token) };
+                            let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
+                            match rt.upsert_server(instance, token) {
+                                Ok(()) => {
+                                    if was_active {
+                                        rt.stop();
+                                        match rt.start(&edit_id) {
+                                            Ok(()) => s.notice =
+                                                Some("服务器已保存，frpc 已重启".to_string()),
+                                            Err(e) => s.notice =
+                                                Some(format!("服务器已保存，但重启失败：{e}")),
+                                        }
+                                    } else {
+                                        s.notice = Some("服务器已保存".to_string());
+                                    }
+                                    s.close_server_form();
+                                }
+                                Err(e) => s.notice = Some(format!("保存失败：{e}")),
                             }
-                            Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                        } else {
+                            let id = frpc_ctl::model::ServerInstance::derive_id(&addr, port);
+                            let mut instance =
+                                frpc_ctl::model::ServerInstance::new(id, label, addr);
+                            instance.server_port = port;
+                            instance.transport_protocol = proto;
+                            instance.transport_tls = tls;
+                            match rt.upsert_server(instance, Some(token)) {
+                                Ok(()) => {
+                                    s.notice = Some("服务器已保存".to_string());
+                                    s.close_server_form();
+                                }
+                                Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                            }
                         }
                     },
                 )),

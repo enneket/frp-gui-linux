@@ -122,6 +122,8 @@ pub struct AppState {
     pub tunnel_form: TunnelForm,
     pub show_server_form: bool,
     pub show_tunnel_form: bool,
+    /// 正在编辑的服务器 id；为空表示表单用于新增。
+    pub editing_server: Option<String>,
     pub selected: Option<String>,
     /// 是否已安装开机自启单元。
     pub autostart: bool,
@@ -140,6 +142,7 @@ impl Default for AppState {
             tunnel_form: TunnelForm::default(),
             show_server_form: false,
             show_tunnel_form: false,
+            editing_server: None,
             selected: None,
             autostart: autostart_enabled(),
             demo: false,
@@ -154,6 +157,19 @@ impl AppState {
             Some(id) => self.servers.iter().find(|s| &s.instance.id == id),
             None => self.servers.first(),
         }
+    }
+
+    /// 关闭服务器表单并清除编辑态。
+    pub fn close_server_form(&mut self) {
+        self.show_server_form = false;
+        self.editing_server = None;
+    }
+
+    /// 打开空白的新增服务器表单。
+    pub fn open_new_server_form(&mut self) {
+        self.server_form = ServerForm::default();
+        self.editing_server = None;
+        self.show_server_form = true;
     }
 
     /// 当前选中服务器的隧道列表。
@@ -635,8 +651,8 @@ pub fn sync_state(state: &mut AppState) -> bool {
     }
     for view in state.servers.iter_mut() {
         if let Some(src) = rt.app.servers.iter().find(|s| s.id == view.instance.id) {
-            if src.tunnels != view.instance.tunnels {
-                view.instance.tunnels = src.tunnels.clone();
+            if view.instance != *src {
+                view.instance = src.clone();
                 changed = true;
             }
         }
