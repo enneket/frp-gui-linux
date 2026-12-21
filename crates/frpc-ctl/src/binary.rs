@@ -193,7 +193,7 @@ impl BinaryManager {
 ///
 /// 网络抖动、连接被重置时保留已下载的字节并从断点继续，
 /// 而不是每次从头再来（发行包十几兆，弱网下从头下代价很大）。
-fn download_to(url: &str, dest: &Path) -> Result<()> {
+pub(crate) fn download_to(url: &str, dest: &Path) -> Result<()> {
     const MAX_ATTEMPTS: usize = 8;
 
     let agent = ureq::Agent::config_builder()

@@ -17,6 +17,7 @@ frp **客户端**（frpc）的 Linux 桌面图形界面，用 Rust + [Rune](http
 - **开机自启**：用 `systemd --user` 单元，免密。
 - **凭据**：token 优先存系统钥匙串（Secret Service），不可用时降级为 0600 权限文件，不阻断使用。
 - **崩溃自动恢复**：frpc 异常退出后指数退避自动重启（1s → 2s → 4s …上限 30s）。
+- **版本与更新**：侧边栏底部显示当前版本号；「检查更新」查询 GitHub 最新 Release，发现新版本后可一键下载 deb 并通过系统授权窗口（pkexec）安装，安装完成后重启应用生效。
 
 ## 环境依赖
 
@@ -122,6 +123,7 @@ FRP_BIN_DIR=/tmp/frp-e2e ./scripts/dev.sh test -p frpc-ctl --test e2e
 3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名；必填项随代理类型不同，提交时校验）。
    保存后隧道立刻生效，不用重启 frpc；列表里可点「编辑」修改（隧道名称为主键，不可改）、点「删除」需二次确认后才生效。
 4. **日志** 页看本次 frpc 实时输出；切到「归档日志」可按天查看归档日志，并设置保留天数。
+5. **检查更新**：侧边栏底部显示当前版本（如 `v0.1.2`），点「检查更新」查询 GitHub Release；有新版本时弹窗展示更新说明，点「立即更新」下载 deb 并弹出管理员授权窗口，安装完成后按提示重启应用。也可以手动安装：`sudo dpkg -i ~/.local/share/frp-gui-linux/updates/frp-gui-linux_<版本>_<架构>.deb`。
 
 deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/frpc`，不进 PATH，
 不会和系统自带的 `frpc` 命令冲突），安装后即可直接启动。
@@ -139,6 +141,7 @@ deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/f
 | 归档日志（按天一份） | `~/.local/share/frp-gui-linux/logs/<id>/<YYYYMMDD>.log` |
 | 下载的 frpc 二进制 | `~/.local/share/frp-gui-linux/bin/<版本>/frpc` |
 | 下载中的临时文件（断点续传用） | `~/.local/share/frp-gui-linux/download/` |
+| 下载的应用更新包 | `~/.local/share/frp-gui-linux/updates/` |
 | 开机自启单元 | `~/.config/systemd/user/frp-gui-linux.service` |
 
 ## 开机自启
@@ -190,6 +193,7 @@ crates/
     src/admin.rs        frpc admin API 客户端
     src/store.rs        store API / store 文件
     src/paths.rs        路径约定
+    src/update.rs       应用自身更新（GitHub Release 查询、deb 下载与安装）
   frp-gui-linux/              Rune 界面
     src/main.rs         入口：AppSpec、托盘线程
     src/state.rs        应用状态 + 运行时控制器

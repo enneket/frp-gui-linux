@@ -1,7 +1,7 @@
 //! 应用状态（渲染用）与运行时控制器（副作用）。
 
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use frpc_ctl::model::{AppConfig, ProxyType, ServerInstance, Tunnel};
 use frpc_ctl::paths;
 use frpc_ctl::process::{FrpcProcess, ProcessState};
 use frpc_ctl::store::{StoreClient, StoreFile};
+use frpc_ctl::update::{self, ReleaseInfo};
 use rune::credentials::Credentials as Keyring;
 use rune::{TextEdit, Tx};
 
@@ -136,6 +137,27 @@ impl Default for TunnelForm {
     }
 }
 
+/// 应用更新流程所处阶段。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdatePhase {
+    Idle,
+    Checking,
+    UpToDate,
+    /// 发现新版本，等待用户确认更新。
+    Available(ReleaseInfo),
+    Downloading(ReleaseInfo),
+    Installing(ReleaseInfo),
+    /// 已安装完成，等待重启应用。
+    Installed(ReleaseInfo),
+    Failed { info: ReleaseInfo, message: String },
+}
+
+/// 后台更新线程发回界面的事件。
+pub enum UpdateEvent {
+    Check(Result<Option<ReleaseInfo>, String>),
+    Phase(UpdatePhase),
+}
+
 /// 界面状态。
 pub struct AppState {
     pub tab: Tab,
@@ -171,6 +193,12 @@ pub struct AppState {
     pub retention_input: TextEdit,
     /// 已同步的 frpc 会话序号；与运行时不符时清空本次日志。
     pub logs_session: u64,
+    /// 应用更新阶段。
+    pub update: UpdatePhase,
+    /// 更新后台线程的事件通道；没有进行中的后台任务时为 None。
+    pub update_rx: Option<Receiver<UpdateEvent>>,
+    /// 是否展示更新弹窗（发现新版本、下载/安装进度、错误或完成提示）。
+    pub show_update: bool,
 }
 
 impl Default for AppState {
@@ -197,6 +225,9 @@ impl Default for AppState {
             history_lines: Vec::new(),
             retention_input: TextEdit::new("7".to_string()),
             logs_session: 0,
+            update: UpdatePhase::Idle,
+            update_rx: None,
+            show_update: false,
         }
     }
 }
@@ -860,8 +891,144 @@ const NOTICE_SECS: f64 = 4.0;
 /// 每帧轮询入口：同步运行时状态，并让提示条到点自动消失。
 pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
     let changed = sync_state(state);
+    let update_changed = poll_update(state);
     let expired = tick_notice(state, tx);
-    changed || expired
+    changed || update_changed || expired
+}
+
+/// 接收后台更新线程发回的事件并更新界面状态；返回是否有变化。
+fn poll_update(state: &mut AppState) -> bool {
+    let mut events = Vec::new();
+    let mut disconnected = false;
+    if let Some(rx) = &state.update_rx {
+        loop {
+            match rx.try_recv() {
+                Ok(ev) => events.push(ev),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+    }
+    if events.is_empty() && !disconnected {
+        return false;
+    }
+    if disconnected {
+        state.update_rx = None;
+    }
+    let had_events = !events.is_empty();
+    for ev in events {
+        apply_update_event(state, ev);
+    }
+    had_events || disconnected
+}
+
+fn apply_update_event(state: &mut AppState, ev: UpdateEvent) {
+    match ev {
+        UpdateEvent::Check(Ok(Some(info))) => {
+            state.update = UpdatePhase::Available(info);
+            state.show_update = true;
+        }
+        UpdateEvent::Check(Ok(None)) => {
+            state.update = UpdatePhase::UpToDate;
+            state.notice = Some(format!(
+                "当前已是最新版本 v{}",
+                update::CURRENT_VERSION
+            ));
+        }
+        UpdateEvent::Check(Err(message)) => {
+            state.update = UpdatePhase::Idle;
+            state.notice = Some(format!("检查更新失败：{message}"));
+        }
+        UpdateEvent::Phase(phase) => {
+            let terminal = matches!(phase, UpdatePhase::Installed(_) | UpdatePhase::Failed { .. });
+            state.update = phase;
+            if terminal {
+                state.show_update = true;
+            }
+        }
+    }
+}
+
+/// 后台检查更新：不阻塞界面线程。
+pub fn check_update_async(state: &mut AppState) {
+    if state.update_rx.is_some()
+        || matches!(
+            state.update,
+            UpdatePhase::Checking | UpdatePhase::Downloading(_) | UpdatePhase::Installing(_)
+        )
+    {
+        return;
+    }
+    state.update = UpdatePhase::Checking;
+    let (tx, rx) = channel();
+    state.update_rx = Some(rx);
+    std::thread::spawn(move || {
+        let result = update::check_update(update::CURRENT_VERSION).map_err(|e| e.to_string());
+        let _ = tx.send(UpdateEvent::Check(result));
+    });
+}
+
+/// 后台下载并安装更新：下载 deb 后通过系统授权（pkexec）安装。
+pub fn install_update_async(state: &mut AppState) {
+    let info = match &state.update {
+        UpdatePhase::Available(info) => info.clone(),
+        UpdatePhase::Failed { info, .. } => info.clone(),
+        _ => return,
+    };
+    if matches!(
+        state.update,
+        UpdatePhase::Downloading(_) | UpdatePhase::Installing(_)
+    ) || state.update_rx.is_some()
+    {
+        return;
+    }
+    state.update = UpdatePhase::Downloading(info.clone());
+    state.show_update = true;
+    let (tx, rx) = channel();
+    state.update_rx = Some(rx);
+    std::thread::spawn(move || {
+        let dir = paths::data_dir().join("updates");
+        let deb = match update::download_deb(&info, &dir) {
+            Ok(path) => path,
+            Err(e) => {
+                let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Failed {
+                    info,
+                    message: format!("下载更新失败：{e}"),
+                }));
+                return;
+            }
+        };
+        let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Installing(info.clone())));
+        match update::install_deb(&deb) {
+            Ok(()) => {
+                let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Installed(info)));
+            }
+            Err(e) => {
+                let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Failed {
+                    info,
+                    message: format!("安装更新失败：{e}"),
+                }));
+            }
+        }
+    });
+}
+
+/// 重启应用使新安装的版本生效（优先启动系统安装路径的新二进制）。
+pub fn restart_app() {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.stop();
+    }
+    let installed = PathBuf::from("/usr/bin/frp-gui-linux");
+    let exe = if installed.is_file() {
+        installed
+    } else {
+        std::env::current_exe().unwrap_or(installed)
+    };
+    let _ = std::process::Command::new(exe).spawn();
+    std::process::exit(0);
 }
 
 /// 提示条到点自动消失；提示内容变化时重新计时。

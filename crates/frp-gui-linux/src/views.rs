@@ -8,7 +8,10 @@ use rune::{col, el, icon, rich, row, text, text_input, Align, ChromeInsets, Colo
 
 use frpc_ctl::model::ProxyType;
 
-use crate::state::{AppState, ConnState, LogView, PendingDelete, Tab};
+use crate::state::{
+    check_update_async, install_update_async, restart_app, AppState, ConnState, LogView,
+    PendingDelete, Tab, UpdatePhase,
+};
 
 // ---------- 图标（20pt 网格，线宽 1.5，随元素颜色着色） ----------
 
@@ -533,6 +536,198 @@ fn confirm_delete_overlay(s: &AppState, p: Paint) -> Vec<El> {
     ]
 }
 
+/// 更新流程弹窗：发现新版本、下载/安装进度、失败信息或安装完成提示。
+fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
+    if !s.show_update {
+        return Vec::new();
+    }
+    let current = frpc_ctl::update::CURRENT_VERSION;
+    let (title, message, notes, actions): (String, String, Option<String>, Vec<El>) = match &s.update {
+        UpdatePhase::Available(info) => (
+            format!("发现新版本 v{}", info.version),
+            format!("当前版本 v{current}，新版本 v{} 已发布。", info.version),
+            Some(if info.notes.trim().is_empty() {
+                "该版本未提供更新说明。".to_string()
+            } else {
+                truncate_chars(info.notes.trim(), 400)
+            }),
+            vec![
+                button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-update-later",
+                    "稍后",
+                    None,
+                    |s: &mut AppState| s.show_update = false,
+                ),
+                button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-update-install",
+                    "立即更新",
+                    None,
+                    install_update_async,
+                ),
+            ],
+        ),
+        UpdatePhase::Downloading(info) => (
+            format!("正在下载 v{}", info.version),
+            "正在下载更新安装包，请稍候…".to_string(),
+            None,
+            vec![button(
+                p,
+                Tone::Secondary,
+                32.0,
+                "btn-update-hide",
+                "隐藏",
+                None,
+                |s: &mut AppState| s.show_update = false,
+            )],
+        ),
+        UpdatePhase::Installing(info) => (
+            format!("正在安装 v{}", info.version),
+            "请在系统弹出的授权窗口中确认管理员权限，安装完成后重启应用生效。".to_string(),
+            None,
+            vec![button(
+                p,
+                Tone::Secondary,
+                32.0,
+                "btn-update-hide",
+                "隐藏",
+                None,
+                |s: &mut AppState| s.show_update = false,
+            )],
+        ),
+        UpdatePhase::Installed(info) => (
+            format!("更新完成 v{}", info.version),
+            "新版本已安装，重启应用后生效。".to_string(),
+            None,
+            vec![
+                button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-update-later",
+                    "稍后",
+                    None,
+                    |s: &mut AppState| s.show_update = false,
+                ),
+                button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-update-restart",
+                    "重启应用",
+                    None,
+                    |_| restart_app(),
+                ),
+            ],
+        ),
+        UpdatePhase::Failed { message, .. } => (
+            "更新失败".to_string(),
+            message.clone(),
+            None,
+            vec![
+                button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-update-close",
+                    "关闭",
+                    None,
+                    |s: &mut AppState| s.show_update = false,
+                ),
+                button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-update-retry",
+                    "重试",
+                    None,
+                    install_update_async,
+                ),
+            ],
+        ),
+        UpdatePhase::Idle
+        | UpdatePhase::Checking
+        | UpdatePhase::UpToDate => return Vec::new(),
+    };
+
+    let mut panel = card(p)
+        .key("update-dialog")
+        .role("alertdialog")
+        .label(title.clone())
+        .description(message.clone())
+        .w(460.0)
+        .padding(20.0)
+        .gap(14.0)
+        .modal(true, |s: &mut AppState| s.show_update = false)
+        .child(text(title).font(TITLE).color(p.t.text))
+        .child(
+            text(message)
+                .font(BODY)
+                .color(p.t.text_secondary)
+                .w_full()
+                .wrap(),
+        );
+    if let Some(notes) = notes {
+        panel = panel.child(
+            col()
+                .w_full()
+                .padding(12.0)
+                .radius(10.0)
+                .fill(p.t.control_track)
+                .child(
+                    text(notes)
+                        .font(CAPTION)
+                        .color(p.t.text_secondary)
+                        .w_full()
+                        .wrap(),
+                ),
+        );
+    }
+    panel = panel.child(row().w_full().justify_end().gap(8.0).children(actions));
+
+    vec![
+        el()
+            .key("update-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(if p.dark {
+                Color::BLACK.alpha(0.55)
+            } else {
+                Color::BLACK.alpha(0.32)
+            })
+            .a11y_hidden(),
+        col()
+            .key("update-layer")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .center()
+            .child(panel),
+    ]
+}
+
+/// 截断过长的更新说明，避免弹窗被撑高。
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if count >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
 // ---------- 顶层视图 ----------
 
 /// 顶层视图。
@@ -558,7 +753,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         content
     };
-    rune_kit::root(base, confirm_delete_overlay(s, p))
+    let mut overlays = confirm_delete_overlay(s, p);
+    overlays.extend(update_overlay(s, p));
+    rune_kit::root(base, overlays)
 }
 
 /// 应用自绘标题栏：标题居中，整条可拖拽；两侧留出对称空位避开窗口按钮以保证标题居中。
@@ -682,7 +879,57 @@ fn sidebar(s: &AppState, p: Paint) -> El {
                 .wrap_anywhere(),
         );
 
-    c.child(el().grow(1.0)).child(status_card)
+    c.child(el().grow(1.0))
+        .child(status_card)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .pt(6.0)
+                .child(
+                    text(format!("版本 v{}", frpc_ctl::update::CURRENT_VERSION))
+                        .font(CAPTION)
+                        .color(p.t.text_secondary)
+                        .grow(1.0)
+                        .a11y_hidden(),
+                )
+                .child(sidebar_update_button(s, p)),
+        )
+}
+
+/// 侧边栏版本行右侧的更新入口：按更新阶段切换文案与动作。
+fn sidebar_update_button(s: &AppState, p: Paint) -> El {
+    let (label, tone, action): (String, Tone, fn(&mut AppState)) = match &s.update {
+        UpdatePhase::Checking => ("检查中…".to_string(), Tone::Secondary, |_| {}),
+        UpdatePhase::Available(info) => (
+            format!("更新到 v{}", info.version),
+            Tone::Primary,
+            |s: &mut AppState| s.show_update = true,
+        ),
+        UpdatePhase::Downloading(info) => (
+            format!("下载中 v{}", info.version),
+            Tone::Secondary,
+            |s: &mut AppState| s.show_update = true,
+        ),
+        UpdatePhase::Installing(info) => (
+            format!("安装中 v{}", info.version),
+            Tone::Secondary,
+            |s: &mut AppState| s.show_update = true,
+        ),
+        UpdatePhase::Installed(_) => ("重启应用".to_string(), Tone::Primary, |_| restart_app()),
+        UpdatePhase::Failed { .. } => (
+            "重试更新".to_string(),
+            Tone::Primary,
+            install_update_async,
+        ),
+        UpdatePhase::Idle | UpdatePhase::UpToDate => (
+            "检查更新".to_string(),
+            Tone::Secondary,
+            check_update_async,
+        ),
+    };
+    button(p, tone, 26.0, "btn-check-update", label, None, action)
 }
 
 fn nav_item(s: &AppState, p: Paint, label: &str, glyph: &'static Icon, tab: Tab) -> El {
