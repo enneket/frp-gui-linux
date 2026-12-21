@@ -123,7 +123,7 @@ FRP_BIN_DIR=/tmp/frp-e2e ./scripts/dev.sh test -p frpc-ctl --test e2e
 3. **隧道** 页 → 「+ 添加隧道」，填名称、本地端口、公网端口（http/https 用子域名；必填项随代理类型不同，提交时校验）。
    保存后隧道立刻生效，不用重启 frpc；列表里可点「编辑」修改（隧道名称为主键，不可改）、点「删除」需二次确认后才生效。
 4. **日志** 页看本次 frpc 实时输出；切到「归档日志」可按天查看归档日志，并设置保留天数。
-5. **检查更新**：侧边栏底部显示当前版本（如 `v0.1.2`），点「检查更新」查询 GitHub Release；有新版本时弹窗展示更新说明，点「立即更新」下载 deb 并弹出管理员授权窗口，安装完成后按提示重启应用。也可以手动安装：`sudo dpkg -i ~/.local/share/frp-gui-linux/updates/frp-gui-linux_<版本>_<架构>.deb`。
+5. **检查更新**：侧边栏底部显示当前版本（如 `v0.1.3`），点「检查更新」查询 GitHub Release；有新版本时弹窗展示更新说明，点「立即更新」下载 deb 并弹出管理员授权窗口，安装完成后按提示重启应用。也可以手动安装：`sudo dpkg -i ~/.local/share/frp-gui-linux/updates/frp-gui-linux_<版本>_<架构>.deb`。
 
 deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/frpc`，不进 PATH，
 不会和系统自带的 `frpc` 命令冲突），安装后即可直接启动。
@@ -159,7 +159,7 @@ deb 包已随包携带与版本匹配的 frpc（装在 `/usr/lib/frp-gui-linux/f
 安装 deb：
 
 ```bash
-sudo dpkg -i target/deb/frp-gui-linux_0.1.0_amd64.deb
+sudo dpkg -i target/deb/frp-gui-linux_0.1.3_amd64.deb
 ```
 
 AppImage 脚本需要 `appimagetool`，它会自动下载到 `~/.cache/frp-gui-linux/`；下载失败时脚本会给出下载地址。
