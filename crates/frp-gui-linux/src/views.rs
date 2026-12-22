@@ -267,6 +267,52 @@ fn toggle_switch(p: Paint, on: bool) -> El {
         )
 }
 
+/// 表单里的开关行：整行可点，右侧是开关视觉。
+fn form_switch(
+    p: Paint,
+    key: &str,
+    title: &str,
+    description: &str,
+    on: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("switch")
+        .label(title)
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .h(44.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .fill(p.t.control_track)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .motion(tok::motion::SNAPPY)
+        .on_press(on_press)
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(
+                    text(title.to_string())
+                        .font(BODY)
+                        .color(p.t.text)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(description.to_string())
+                        .font(CAPTION)
+                        .color(p.t.text_secondary)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(toggle_switch(p, on).a11y_hidden())
+}
+
 /// 表单输入框的统一外观（单行、发丝边、焦点强调色）；校验失败时边框变红。
 fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str, invalid: bool) -> El {
     let border = if invalid { p.danger } else { p.t.card_border };
@@ -1977,10 +2023,14 @@ fn tunnel_row(
     let kind = tunnel.proxy_type.as_str().to_string();
     let server_id = view.instance.id.clone();
     let local = format!("{}:{}", tunnel.local_ip, tunnel.local_port);
-    let remote = match (&tunnel.subdomain, tunnel.remote_port) {
-        (Some(sub), _) if !sub.is_empty() => format!("子域名 {sub}"),
-        (_, Some(port)) => format!("公网 {port}"),
-        _ => "未设置公网地址".to_string(),
+    let remote = if let Some(sub) = tunnel.subdomain.as_ref().filter(|s| !s.is_empty()) {
+        format!("子域名 {sub}")
+    } else if !tunnel.custom_domains.is_empty() {
+        format!("自定义域名 {}", tunnel.custom_domains.join(", "))
+    } else if let Some(port) = tunnel.remote_port {
+        format!("公网 {port}")
+    } else {
+        "未设置公网地址".to_string()
     };
 
     let (state_text, state_color) = match view.statuses.iter().find(|st| st.name == tunnel.name) {
@@ -2186,6 +2236,80 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         s.tunnel_form.errors.clear("secret");
         &mut s.tunnel_form.secret
     });
+    let custom_domains_input = style_input(
+        p,
+        text_input(&s.tunnel_form.custom_domains, INPUT_FONT),
+        "tn-custom-domains",
+        "自定义域名（http/https）",
+        "多个用逗号分隔，例如 a.example.com",
+        errors.get("custom_domains").is_some(),
+    )
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("custom_domains");
+        &mut s.tunnel_form.custom_domains
+    });
+    let locations_input = style_input(
+        p,
+        text_input(&s.tunnel_form.locations, INPUT_FONT),
+        "tn-locations",
+        "路由路径（http/https）",
+        "多个用逗号分隔，例如 /api, /",
+        errors.get("locations").is_some(),
+    )
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("locations");
+        &mut s.tunnel_form.locations
+    });
+    let http_user_input = style_input(
+        p,
+        text_input(&s.tunnel_form.http_user, INPUT_FONT),
+        "tn-http-user",
+        "HTTP 鉴权用户名",
+        "留空表示不启用",
+        false,
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.http_user);
+    let http_password_input = style_input(
+        p,
+        text_input(&s.tunnel_form.http_password, INPUT_FONT),
+        "tn-http-pass",
+        "HTTP 鉴权密码",
+        "留空表示不启用",
+        false,
+    )
+    .on_edit(|s: &mut AppState| &mut s.tunnel_form.http_password);
+    let allow_users_input = style_input(
+        p,
+        text_input(&s.tunnel_form.allow_users, INPUT_FONT),
+        "tn-allow-users",
+        "允许访问的用户（stcp/xtcp）",
+        "多个用逗号分隔，* 表示所有用户",
+        errors.get("allow_users").is_some(),
+    )
+    .on_edit(|s: &mut AppState| {
+        s.tunnel_form.errors.clear("allow_users");
+        &mut s.tunnel_form.allow_users
+    });
+    let encrypt_switch = form_switch(
+        p,
+        "tn-encrypt",
+        "传输加密",
+        "对隧道流量启用加密（transport.useEncryption）",
+        s.tunnel_form.use_encryption,
+        |s: &mut AppState| {
+            s.tunnel_form.use_encryption = !s.tunnel_form.use_encryption;
+        },
+    );
+    let compress_switch = form_switch(
+        p,
+        "tn-compress",
+        "传输压缩",
+        "对隧道流量启用压缩（transport.useCompression）",
+        s.tunnel_form.use_compression,
+        |s: &mut AppState| {
+            s.tunnel_form.use_compression = !s.tunnel_form.use_compression;
+        },
+    );
 
     // 代理类型选择（分段胶囊）
     let mut kind_row = row().w_full().gap(6.0).flex_wrap();
@@ -2238,7 +2362,7 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         );
     }
 
-    card(p)
+    let mut form = card(p)
         .key("tunnel-form")
         .padding(18.0)
         .gap(14.0)
@@ -2281,144 +2405,208 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                     )
                     .w(110.0),
                 ),
-        )
-        .child(
+        );
+
+    if needs_domain {
+        form = form
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(
+                        field(
+                            p,
+                            "子域名（http/https）",
+                            false,
+                            errors.get("subdomain"),
+                            sub_input,
+                        )
+                        .grow(1.0),
+                    )
+                    .child(
+                        field(
+                            p,
+                            "自定义域名（http/https）",
+                            false,
+                            errors.get("custom_domains"),
+                            custom_domains_input,
+                        )
+                        .grow(1.4),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(
+                        field(
+                            p,
+                            "路由路径（http/https）",
+                            false,
+                            errors.get("locations"),
+                            locations_input,
+                        )
+                        .grow(1.2),
+                    )
+                    .child(field(p, "HTTP 鉴权用户名", false, None, http_user_input).grow(1.0))
+                    .child(field(p, "HTTP 鉴权密码", false, None, http_password_input).grow(1.0)),
+            );
+    }
+
+    if needs_secret {
+        form = form.child(
             row()
                 .w_full()
                 .gap(12.0)
                 .child(
                     field(
                         p,
-                        "子域名（http/https）",
-                        needs_domain,
-                        errors.get("subdomain"),
-                        sub_input,
+                        "SecretKey（stcp/xtcp）",
+                        true,
+                        errors.get("secret"),
+                        secret_input,
                     )
                     .grow(1.0),
                 )
                 .child(
                     field(
                         p,
-                        "SecretKey（stcp/xtcp）",
-                        needs_secret,
-                        errors.get("secret"),
-                        secret_input,
+                        "允许访问的用户（stcp/xtcp）",
+                        false,
+                        errors.get("allow_users"),
+                        allow_users_input,
                     )
                     .grow(1.0),
                 ),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    text("代理类型")
-                        .font(CAPTION_MED)
-                        .color(p.t.text_secondary)
-                        .ml(2.0)
-                        .a11y_hidden(),
-                )
-                .child(kind_row),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(button(
-                    p,
-                    Tone::Ghost,
-                    32.0,
-                    "btn-cancel-tunnel",
-                    "取消",
-                    None,
-                    |s: &mut AppState| {
-                        s.close_tunnel_form();
-                    },
-                ))
-                .child(button(
-                    p,
-                    Tone::Primary,
-                    32.0,
-                    "btn-save-tunnel",
-                    "保存",
-                    None,
-                    move |s: &mut AppState| {
-                        if sid.is_empty() {
-                            s.notice = Some("请先选择服务器".to_string());
-                            return;
-                        }
-                        let editing_name = s.editing_tunnel.clone();
-                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                        let existing = match &editing_name {
-                            Some(old) => match rt
-                                .app
-                                .servers
-                                .iter()
-                                .find(|x| x.id == sid)
-                                .and_then(|x| x.tunnels.iter().find(|t| t.name == *old))
-                                .cloned()
-                            {
-                                Some(t) => Some(t),
-                                None => {
-                                    s.notice = Some("找不到要编辑的隧道".to_string());
-                                    return;
-                                }
-                            },
-                            None => None,
-                        };
-                        let has_custom_domains = existing
-                            .as_ref()
-                            .map(|t| !t.custom_domains.is_empty())
-                            .unwrap_or(false);
-                        let existing_names: Vec<String> = rt
+        );
+    }
+
+    form.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                text("传输选项")
+                    .font(CAPTION_MED)
+                    .color(p.t.text_secondary)
+                    .ml(2.0)
+                    .a11y_hidden(),
+            )
+            .child(encrypt_switch)
+            .child(compress_switch),
+    )
+    .child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                text("代理类型")
+                    .font(CAPTION_MED)
+                    .color(p.t.text_secondary)
+                    .ml(2.0)
+                    .a11y_hidden(),
+            )
+            .child(kind_row),
+    )
+    .child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(button(
+                p,
+                Tone::Ghost,
+                32.0,
+                "btn-cancel-tunnel",
+                "取消",
+                None,
+                |s: &mut AppState| {
+                    s.close_tunnel_form();
+                },
+            ))
+            .child(button(
+                p,
+                Tone::Primary,
+                32.0,
+                "btn-save-tunnel",
+                "保存",
+                None,
+                move |s: &mut AppState| {
+                    if sid.is_empty() {
+                        s.notice = Some("请先选择服务器".to_string());
+                        return;
+                    }
+                    let editing_name = s.editing_tunnel.clone();
+                    let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                    let existing = match &editing_name {
+                        Some(old) => match rt
                             .app
                             .servers
                             .iter()
                             .find(|x| x.id == sid)
-                            .map(|x| x.tunnels.iter().map(|t| t.name.clone()).collect())
-                            .unwrap_or_default();
-                        let input = match crate::validation::validate_tunnel(
-                            &s.tunnel_form,
-                            editing_name.as_deref(),
-                            has_custom_domains,
-                            &existing_names,
-                        ) {
-                            Ok(input) => input,
-                            Err(errors) => {
-                                s.notice = errors.first().map(str::to_string);
-                                s.tunnel_form.errors = errors;
+                            .and_then(|x| x.tunnels.iter().find(|t| t.name == *old))
+                            .cloned()
+                        {
+                            Some(t) => Some(t),
+                            None => {
+                                s.notice = Some("找不到要编辑的隧道".to_string());
                                 return;
                             }
-                        };
-                        s.tunnel_form.errors = crate::validation::FieldErrors::default();
-                        let kind = s.tunnel_form.kind;
-                        let mut tunnel = match existing {
-                            // 编辑时沿用原隧道，保留表单未暴露的字段（启用状态、transport 等）。
-                            Some(t) => t,
-                            None => frpc_ctl::model::Tunnel::new(
-                                input.name.clone(),
-                                kind,
-                                input.local_port,
-                            ),
-                        };
-                        tunnel.name = input.name;
-                        tunnel.proxy_type = kind;
-                        tunnel.local_ip = input.local_ip;
-                        tunnel.local_port = input.local_port;
-                        tunnel.remote_port = input.remote_port;
-                        tunnel.subdomain = input.subdomain;
-                        tunnel.secret_key = input.secret;
-                        match rt.upsert_tunnel(&sid, &tunnel) {
-                            Ok(()) => {
-                                s.notice = Some("隧道已保存（无需重启 frpc）".to_string());
-                                s.close_tunnel_form();
-                            }
-                            Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                        },
+                        None => None,
+                    };
+                    let existing_names: Vec<String> = rt
+                        .app
+                        .servers
+                        .iter()
+                        .find(|x| x.id == sid)
+                        .map(|x| x.tunnels.iter().map(|t| t.name.clone()).collect())
+                        .unwrap_or_default();
+                    let input = match crate::validation::validate_tunnel(
+                        &s.tunnel_form,
+                        editing_name.as_deref(),
+                        &existing_names,
+                    ) {
+                        Ok(input) => input,
+                        Err(errors) => {
+                            s.notice = errors.first().map(str::to_string);
+                            s.tunnel_form.errors = errors;
+                            return;
                         }
-                    },
-                )),
-        )
+                    };
+                    s.tunnel_form.errors = crate::validation::FieldErrors::default();
+                    let kind = s.tunnel_form.kind;
+                    let mut tunnel = match existing {
+                        // 编辑时沿用原隧道，保留启用状态等表单未暴露的字段。
+                        Some(t) => t,
+                        None => {
+                            frpc_ctl::model::Tunnel::new(input.name.clone(), kind, input.local_port)
+                        }
+                    };
+                    tunnel.name = input.name;
+                    tunnel.proxy_type = kind;
+                    tunnel.local_ip = input.local_ip;
+                    tunnel.local_port = input.local_port;
+                    tunnel.remote_port = input.remote_port;
+                    tunnel.subdomain = input.subdomain;
+                    tunnel.custom_domains = input.custom_domains;
+                    tunnel.locations = input.locations;
+                    tunnel.http_user = input.http_user;
+                    tunnel.http_password = input.http_password;
+                    tunnel.secret_key = input.secret;
+                    tunnel.allow_users = input.allow_users;
+                    tunnel.transport.use_encryption = input.use_encryption;
+                    tunnel.transport.use_compression = input.use_compression;
+                    match rt.upsert_tunnel(&sid, &tunnel) {
+                        Ok(()) => {
+                            s.notice = Some("隧道已保存（无需重启 frpc）".to_string());
+                            s.close_tunnel_form();
+                        }
+                        Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                    }
+                },
+            )),
+    )
 }
 
 // ---------- 日志 ----------

@@ -117,7 +117,17 @@ pub struct TunnelForm {
     pub local_port: TextEdit,
     pub remote_port: TextEdit,
     pub subdomain: TextEdit,
+    /// 自定义域名，多个用逗号分隔。
+    pub custom_domains: TextEdit,
+    /// 路由路径，多个用逗号分隔。
+    pub locations: TextEdit,
+    pub http_user: TextEdit,
+    pub http_password: TextEdit,
     pub secret: TextEdit,
+    /// 允许访问的用户，多个用逗号分隔。
+    pub allow_users: TextEdit,
+    pub use_encryption: bool,
+    pub use_compression: bool,
     /// 保存校验产生的逐字段错误提示。
     pub errors: FieldErrors,
 }
@@ -131,7 +141,14 @@ impl Default for TunnelForm {
             local_port: TextEdit::default(),
             remote_port: TextEdit::default(),
             subdomain: TextEdit::default(),
+            custom_domains: TextEdit::default(),
+            locations: TextEdit::default(),
+            http_user: TextEdit::default(),
+            http_password: TextEdit::default(),
             secret: TextEdit::default(),
+            allow_users: TextEdit::default(),
+            use_encryption: false,
+            use_compression: false,
             errors: FieldErrors::default(),
         }
     }
@@ -330,7 +347,14 @@ impl AppState {
                     .unwrap_or_default(),
             ),
             subdomain: TextEdit::new(tunnel.subdomain.clone().unwrap_or_default()),
+            custom_domains: TextEdit::new(tunnel.custom_domains.join(", ")),
+            locations: TextEdit::new(tunnel.locations.join(", ")),
+            http_user: TextEdit::new(tunnel.http_user.clone().unwrap_or_default()),
+            http_password: TextEdit::new(tunnel.http_password.clone().unwrap_or_default()),
             secret: TextEdit::new(tunnel.secret_key.clone().unwrap_or_default()),
+            allow_users: TextEdit::new(tunnel.allow_users.join(", ")),
+            use_encryption: tunnel.transport.use_encryption,
+            use_compression: tunnel.transport.use_compression,
             errors: FieldErrors::default(),
         };
         self.editing_tunnel = Some(tunnel.name.clone());

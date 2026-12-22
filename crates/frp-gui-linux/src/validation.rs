@@ -124,18 +124,24 @@ pub struct TunnelInput {
     pub local_port: u16,
     pub remote_port: Option<u16>,
     pub subdomain: Option<String>,
+    pub custom_domains: Vec<String>,
+    pub locations: Vec<String>,
+    pub http_user: Option<String>,
+    pub http_password: Option<String>,
     pub secret: Option<String>,
+    pub allow_users: Vec<String>,
+    pub use_encryption: bool,
+    pub use_compression: bool,
 }
 
 /// 校验隧道表单。
 ///
 /// 必填：名称（新增时，且不能与现有隧道重名）、本地端口，以及按代理类型而异的公网端口
-/// （tcp/udp/sudp/tcpmux）、子域名（http/https，编辑已有自定义域名时除外）、
-/// SecretKey（stcp/xtcp）。本地 IP 留空默认 127.0.0.1。
+/// （tcp/udp/sudp/tcpmux）、子域名或自定义域名（http/https）、SecretKey（stcp/xtcp）。
+/// 本地 IP 留空默认 127.0.0.1；多个值用逗号或换行分隔。
 pub fn validate_tunnel(
     form: &TunnelForm,
     editing_name: Option<&str>,
-    has_custom_domains: bool,
     existing_names: &[String],
 ) -> Result<TunnelInput, FieldErrors> {
     let mut errors = FieldErrors::default();
@@ -196,11 +202,20 @@ pub fn validate_tunnel(
         None
     };
 
+    let custom_domains = parse_list(&form.custom_domains.text);
+    if kind.needs_domain()
+        && custom_domains
+            .iter()
+            .any(|d| d.chars().any(char::is_whitespace) || d.contains('/') || d.contains(':'))
+    {
+        errors.add("custom_domains", "自定义域名格式不正确（多个用逗号分隔）");
+    }
+
     let subdomain_text = form.subdomain.text.trim().to_string();
     if kind.needs_domain() {
         if subdomain_text.is_empty() {
-            if !has_custom_domains {
-                errors.add("subdomain", "请填写子域名");
+            if custom_domains.is_empty() {
+                errors.add("subdomain", "请填写子域名或自定义域名");
             }
         } else if subdomain_text.chars().any(char::is_whitespace)
             || subdomain_text.contains('/')
@@ -215,6 +230,14 @@ pub fn validate_tunnel(
         Some(subdomain_text)
     };
 
+    let locations = parse_list(&form.locations.text);
+    if kind.needs_domain() && locations.iter().any(|l| !l.starts_with('/')) {
+        errors.add("locations", "路由路径需以 / 开头（多个用逗号分隔）");
+    }
+
+    let http_user = non_empty(form.http_user.text.trim());
+    let http_password = non_empty(form.http_password.text.trim());
+
     let secret_text = form.secret.text.trim().to_string();
     if kind.needs_secret() && secret_text.is_empty() {
         errors.add("secret", "请填写 SecretKey");
@@ -225,6 +248,15 @@ pub fn validate_tunnel(
         Some(secret_text)
     };
 
+    let allow_users = parse_list(&form.allow_users.text);
+    if kind.needs_secret()
+        && allow_users
+            .iter()
+            .any(|u| u.chars().any(char::is_whitespace))
+    {
+        errors.add("allow_users", "允许访问的用户格式不正确（多个用逗号分隔）");
+    }
+
     if errors.is_empty() {
         Ok(TunnelInput {
             name,
@@ -232,10 +264,34 @@ pub fn validate_tunnel(
             local_port,
             remote_port,
             subdomain,
+            custom_domains,
+            locations,
+            http_user,
+            http_password,
             secret,
+            allow_users,
+            use_encryption: form.use_encryption,
+            use_compression: form.use_compression,
         })
     } else {
         Err(errors)
+    }
+}
+
+/// 把逗号或换行分隔的文本拆成列表，去掉空白项。
+fn parse_list(text: &str) -> Vec<String> {
+    text.split([',', '，', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
     }
 }
 
@@ -309,14 +365,14 @@ mod tests {
         let mut form = tunnel_form(ProxyType::Tcp);
         form.name = TextEdit::default();
         form.local_port = TextEdit::default();
-        let errs = validate_tunnel(&form, None, false, &[]).unwrap_err();
+        let errs = validate_tunnel(&form, None, &[]).unwrap_err();
         assert!(errs.get("name").is_some());
         assert!(errs.get("local_port").is_some());
         assert!(errs.get("remote_port").is_some());
 
         let mut form = tunnel_form(ProxyType::Tcp);
         form.remote_port = TextEdit::new("60022".to_string());
-        let input = validate_tunnel(&form, None, false, &[]).unwrap();
+        let input = validate_tunnel(&form, None, &[]).unwrap();
         assert_eq!(input.local_ip, "127.0.0.1");
         assert_eq!(input.remote_port, Some(60022));
         assert_eq!(input.subdomain, None);
@@ -326,17 +382,19 @@ mod tests {
     #[test]
     fn 隧道按类型校验子域名与_secret() {
         let http = tunnel_form(ProxyType::Http);
-        let errs = validate_tunnel(&http, None, false, &[]).unwrap_err();
+        let errs = validate_tunnel(&http, None, &[]).unwrap_err();
         assert!(errs.get("subdomain").is_some());
-        // 已有自定义域名时子域名可留空
-        assert!(validate_tunnel(&http, Some("web"), true, &[]).is_ok());
+        // 填写自定义域名时子域名可留空
+        let mut http = tunnel_form(ProxyType::Http);
+        http.custom_domains = TextEdit::new("a.example.com".to_string());
+        assert!(validate_tunnel(&http, Some("web"), &[]).is_ok());
 
         let mut http = tunnel_form(ProxyType::Http);
         http.subdomain = TextEdit::new("demo".to_string());
-        assert!(validate_tunnel(&http, None, false, &[]).is_ok());
+        assert!(validate_tunnel(&http, None, &[]).is_ok());
 
         let stcp = tunnel_form(ProxyType::Stcp);
-        let errs = validate_tunnel(&stcp, None, false, &[]).unwrap_err();
+        let errs = validate_tunnel(&stcp, None, &[]).unwrap_err();
         assert!(errs.get("secret").is_some());
         assert!(errs.get("remote_port").is_none());
     }
@@ -346,7 +404,7 @@ mod tests {
         let mut form = tunnel_form(ProxyType::Tcp);
         form.remote_port = TextEdit::new("60022".to_string());
         form.local_ip = TextEdit::new("not-an-ip".to_string());
-        let errs = validate_tunnel(&form, None, false, &[]).unwrap_err();
+        let errs = validate_tunnel(&form, None, &[]).unwrap_err();
         assert!(errs.get("local_ip").is_some());
     }
 
@@ -355,9 +413,44 @@ mod tests {
         let mut form = tunnel_form(ProxyType::Tcp);
         form.remote_port = TextEdit::new("60022".to_string());
         let existing = vec!["web".to_string()];
-        let errs = validate_tunnel(&form, None, false, &existing).unwrap_err();
+        let errs = validate_tunnel(&form, None, &existing).unwrap_err();
         assert!(errs.get("name").is_some());
         // 编辑时名称不可改，不触发重名校验
-        assert!(validate_tunnel(&form, Some("web"), false, &existing).is_ok());
+        assert!(validate_tunnel(&form, Some("web"), &existing).is_ok());
+    }
+
+    #[test]
+    fn 隧道高级字段解析并校验() {
+        let mut form = tunnel_form(ProxyType::Http);
+        form.subdomain = TextEdit::new("demo".to_string());
+        form.custom_domains = TextEdit::new("a.example.com, b.example.com".to_string());
+        form.locations = TextEdit::new("/api, /".to_string());
+        form.http_user = TextEdit::new("alice".to_string());
+        form.http_password = TextEdit::new("pw".to_string());
+        form.use_encryption = true;
+        form.use_compression = true;
+        let input = validate_tunnel(&form, None, &[]).unwrap();
+        assert_eq!(input.custom_domains, vec!["a.example.com", "b.example.com"]);
+        assert_eq!(input.locations, vec!["/api", "/"]);
+        assert_eq!(input.http_user.as_deref(), Some("alice"));
+        assert_eq!(input.http_password.as_deref(), Some("pw"));
+        assert!(input.use_encryption);
+        assert!(input.use_compression);
+
+        let mut bad = tunnel_form(ProxyType::Http);
+        bad.custom_domains = TextEdit::new("bad domain".to_string());
+        bad.locations = TextEdit::new("api".to_string());
+        let errs = validate_tunnel(&bad, None, &[]).unwrap_err();
+        assert!(errs.get("custom_domains").is_some());
+        assert!(errs.get("locations").is_some());
+    }
+
+    #[test]
+    fn 隧道_stcp_解析允许用户() {
+        let mut form = tunnel_form(ProxyType::Stcp);
+        form.secret = TextEdit::new("sk".to_string());
+        form.allow_users = TextEdit::new("alice, bob".to_string());
+        let input = validate_tunnel(&form, None, &[]).unwrap();
+        assert_eq!(input.allow_users, vec!["alice", "bob"]);
     }
 }
