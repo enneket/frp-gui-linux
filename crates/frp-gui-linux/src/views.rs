@@ -1776,6 +1776,13 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         } else {
                             let id =
                                 frpc_ctl::model::ServerInstance::derive_id(&input.addr, input.port);
+                            if rt.app.servers.iter().any(|x| x.id == id) {
+                                let message =
+                                    "该地址与端口的服务器已存在，请在列表中直接编辑".to_string();
+                                s.notice = Some(message.clone());
+                                s.server_form.errors.add("addr", message);
+                                return;
+                            }
                             let mut instance =
                                 frpc_ctl::model::ServerInstance::new(id, label, input.addr);
                             instance.server_port = input.port;
