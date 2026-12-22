@@ -370,7 +370,7 @@ impl Runtime {
                 None
             }
         };
-        Self {
+        let mut rt = Self {
             app,
             creds,
             keyring,
@@ -386,6 +386,27 @@ impl Runtime {
             restart_at: None,
             backoff_secs: 1,
             session_seq: 0,
+        };
+        // 恢复上次运行中的服务器（开机自启 / 重启应用）；已删除的服务器直接忽略。
+        if let Some(id) = rt.app.last_running_server.clone() {
+            if rt.app.servers.iter().any(|s| s.id == id) {
+                if let Err(e) = rt.start(&id) {
+                    tracing::warn!("恢复上次运行的服务器 {id} 失败：{e}");
+                }
+            }
+        }
+        rt
+    }
+
+    /// 记录 / 清除上次运行中的服务器并落盘。
+    fn remember_running(&mut self, server_id: Option<&str>) {
+        let next = server_id.map(str::to_string);
+        if self.app.last_running_server == next {
+            return;
+        }
+        self.app.last_running_server = next;
+        if let Err(e) = frpc_ctl::model::save_app_config(&self.app) {
+            tracing::warn!("保存运行状态失败：{e}");
         }
     }
 
@@ -514,6 +535,7 @@ impl Runtime {
         self.restart_at = None;
         self.backoff_secs = 1;
         self.session_seq += 1;
+        self.remember_running(Some(server_id));
         Ok(())
     }
 
@@ -534,6 +556,12 @@ impl Runtime {
         self.log_rx = None;
         self.active_server = None;
         self.admin_ok = false;
+    }
+
+    /// 用户主动停止：停止 frpc 并清除「上次运行」记录，下次启动不再自动恢复。
+    pub fn stop_and_clear(&mut self) {
+        self.stop();
+        self.remember_running(None);
     }
 
     /// 增删改隧道。
@@ -660,6 +688,9 @@ impl Runtime {
             self.stop();
         }
         self.app.servers.retain(|s| s.id != server_id);
+        if self.app.last_running_server.as_deref() == Some(server_id) {
+            self.app.last_running_server = None;
+        }
         self.set_token(server_id, "");
         frpc_ctl::model::save_app_config(&self.app)?;
         let dir = paths::server_dir(server_id);

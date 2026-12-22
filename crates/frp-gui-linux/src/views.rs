@@ -1139,7 +1139,7 @@ fn overview(s: &AppState, p: Paint) -> El {
                     Some(&ICON_STOP),
                     |s: &mut AppState| {
                         let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                        rt.stop();
+                        rt.stop_and_clear();
                         s.notice = Some("已停止 frpc".to_string());
                     },
                 )
@@ -1428,7 +1428,7 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
             Some(&ICON_STOP),
             move |s: &mut AppState| {
                 let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                rt.stop();
+                rt.stop_and_clear();
                 s.notice = Some("已停止 frpc".to_string());
             },
         )

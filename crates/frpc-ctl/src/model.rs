@@ -386,6 +386,9 @@ pub struct AppConfig {
     pub servers: Vec<ServerInstance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_server: Option<String>,
+    /// 上次运行中的服务器 id；应用（含开机自启）启动时据此恢复 frpc 运行状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_running_server: Option<String>,
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
     #[serde(default = "default_true")]
@@ -404,6 +407,7 @@ impl Default for AppConfig {
         Self {
             servers: Vec::new(),
             selected_server: None,
+            last_running_server: None,
             auto_reconnect: false,
             start_on_login: false,
             minimize_to_tray: false,

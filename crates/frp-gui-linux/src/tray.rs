@@ -184,7 +184,7 @@ pub fn init(handle: AppHandle<AppState>) {
             "stop" => {
                 cb_handle.update(|s: &mut AppState, _| {
                     let mut rt = runtime().lock().expect("runtime lock");
-                    rt.stop();
+                    rt.stop_and_clear();
                     s.notice = Some("已停止 frpc".to_string());
                 });
             }
