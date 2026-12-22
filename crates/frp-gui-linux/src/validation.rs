@@ -50,12 +50,16 @@ pub struct ServerInput {
     /// 新增时必填；编辑时留空为 None，表示保持原 Token 不变。
     pub token: Option<String>,
     pub protocol: String,
+    pub user: Option<String>,
+    pub login_fail_exit: bool,
+    pub admin_port: u16,
+    pub metrics_port: u16,
 }
 
 /// 校验服务器表单。
 ///
 /// 必填：frps 地址、端口、新增时的 Token；名称可留空（保存时退回用地址展示），
-/// 传输协议留空默认 tcp。
+/// 传输协议留空默认 tcp，admin 端口留空默认 7400，metrics 端口留空默认 0（关闭）。
 pub fn validate_server(form: &ServerForm, editing: bool) -> Result<ServerInput, FieldErrors> {
     let mut errors = FieldErrors::default();
 
@@ -103,6 +107,41 @@ pub fn validate_server(form: &ServerForm, editing: bool) -> Result<ServerInput, 
         );
     }
 
+    let user = non_empty(form.user.text.trim());
+
+    let admin_port_text = form.admin_port.text.trim();
+    let admin_port = if admin_port_text.is_empty() {
+        7400
+    } else {
+        match parse_port(admin_port_text) {
+            Some(p) => p,
+            None => {
+                errors.add("admin_port", "admin 端口需为 1-65535 的整数");
+                0
+            }
+        }
+    };
+
+    let metrics_port_text = form.metrics_port.text.trim();
+    let metrics_port = if metrics_port_text.is_empty() {
+        0
+    } else {
+        match metrics_port_text.parse::<u16>() {
+            Ok(p) => p,
+            Err(_) => {
+                errors.add(
+                    "metrics_port",
+                    "metrics 端口需为 0-65535 的整数（0 表示关闭）",
+                );
+                0
+            }
+        }
+    };
+
+    if admin_port != 0 && metrics_port != 0 && admin_port == metrics_port {
+        errors.add("admin_port", "admin 端口与 metrics 端口不能相同");
+    }
+
     if errors.is_empty() {
         Ok(ServerInput {
             name: form.name.text.trim().to_string(),
@@ -110,6 +149,10 @@ pub fn validate_server(form: &ServerForm, editing: bool) -> Result<ServerInput, 
             port,
             token,
             protocol,
+            user,
+            login_fail_exit: form.login_fail_exit,
+            admin_port,
+            metrics_port,
         })
     } else {
         Err(errors)
@@ -358,6 +401,41 @@ mod tests {
         let errs =
             validate_server(&server_form("http://1.2.3.4", "7000", "t", "tcp"), false).unwrap_err();
         assert!(errs.get("addr").is_some());
+    }
+
+    #[test]
+    fn 服务器高级字段解析并校验() {
+        let mut form = server_form("frps.example.com", "7000", "t", "tcp");
+        form.user = TextEdit::new("team".to_string());
+        form.login_fail_exit = true;
+        form.admin_port = TextEdit::new("7500".to_string());
+        form.metrics_port = TextEdit::new("7600".to_string());
+        let input = validate_server(&form, false).unwrap();
+        assert_eq!(input.user.as_deref(), Some("team"));
+        assert!(input.login_fail_exit);
+        assert_eq!(input.admin_port, 7500);
+        assert_eq!(input.metrics_port, 7600);
+
+        // 留空回落默认值
+        let mut form = server_form("frps.example.com", "7000", "t", "tcp");
+        form.admin_port = TextEdit::default();
+        form.metrics_port = TextEdit::default();
+        let input = validate_server(&form, false).unwrap();
+        assert_eq!(input.admin_port, 7400);
+        assert_eq!(input.metrics_port, 0);
+
+        let mut form = server_form("frps.example.com", "7000", "t", "tcp");
+        form.admin_port = TextEdit::new("7400".to_string());
+        form.metrics_port = TextEdit::new("7400".to_string());
+        let errs = validate_server(&form, false).unwrap_err();
+        assert!(errs.get("admin_port").is_some());
+
+        let mut form = server_form("frps.example.com", "7000", "t", "tcp");
+        form.admin_port = TextEdit::new("0".to_string());
+        form.metrics_port = TextEdit::new("70000".to_string());
+        let errs = validate_server(&form, false).unwrap_err();
+        assert!(errs.get("admin_port").is_some());
+        assert!(errs.get("metrics_port").is_some());
     }
 
     #[test]

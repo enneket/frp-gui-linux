@@ -1560,6 +1560,10 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
     let edit_port = instance.server_port;
     let edit_protocol = instance.transport_protocol.clone();
     let edit_tls = instance.transport_tls;
+    let edit_user = instance.user.clone().unwrap_or_default();
+    let edit_login_fail_exit = instance.login_fail_exit;
+    let edit_admin_port = instance.admin_port;
+    let edit_metrics_port = instance.metrics_port;
     let name = instance.name.clone();
     let addr = format!("{}:{}", instance.server_addr, instance.server_port);
     let status = view.conn.label();
@@ -1668,6 +1672,10 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
                     token: rune::TextEdit::default(),
                     protocol: rune::TextEdit::new(edit_protocol.clone()),
                     tls: edit_tls,
+                    user: rune::TextEdit::new(edit_user.clone()),
+                    login_fail_exit: edit_login_fail_exit,
+                    admin_port: rune::TextEdit::new(edit_admin_port.to_string()),
+                    metrics_port: rune::TextEdit::new(edit_metrics_port.to_string()),
                     errors: crate::validation::FieldErrors::default(),
                 };
                 s.editing_server = Some(id_for_edit.clone());
@@ -1770,44 +1778,60 @@ fn server_form(s: &AppState, p: Paint) -> El {
         s.server_form.errors.clear("protocol");
         &mut s.server_form.protocol
     });
+    let user_input = style_input(
+        p,
+        text_input(&s.server_form.user, INPUT_FONT),
+        "srv-user",
+        "用户（user）",
+        "留空表示不设置",
+        false,
+    )
+    .on_edit(|s: &mut AppState| &mut s.server_form.user);
+    let admin_port_input = style_input(
+        p,
+        text_input(&s.server_form.admin_port, INPUT_FONT),
+        "srv-admin-port",
+        "admin 端口",
+        "7400",
+        errors.get("admin_port").is_some(),
+    )
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("admin_port");
+        &mut s.server_form.admin_port
+    });
+    let metrics_port_input = style_input(
+        p,
+        text_input(&s.server_form.metrics_port, INPUT_FONT),
+        "srv-metrics-port",
+        "metrics 端口",
+        "0 表示关闭",
+        errors.get("metrics_port").is_some(),
+    )
+    .on_edit(|s: &mut AppState| {
+        s.server_form.errors.clear("metrics_port");
+        &mut s.server_form.metrics_port
+    });
 
-    let tls_row = row()
-        .key("srv-tls")
-        .role("switch")
-        .label("传输加密（TLS）")
-        .checked(s.server_form.tls)
-        .focusable(true)
-        .w_full()
-        .h(44.0)
-        .px(12.0)
-        .gap(12.0)
-        .center_y()
-        .radius(10.0)
-        .fill(p.t.control_track)
-        .hover(p.t.hover)
-        .press(p.t.press)
-        .motion(tok::motion::SNAPPY)
-        .on_press(|s: &mut AppState| {
+    let tls_row = form_switch(
+        p,
+        "srv-tls",
+        "传输加密（TLS）",
+        "开启后 frpc 与 frps 之间走 TLS 加密",
+        s.server_form.tls,
+        |s: &mut AppState| {
             s.server_form.tls = !s.server_form.tls;
-        })
-        .child(
-            col()
-                .grow(1.0)
-                .gap(2.0)
-                .child(
-                    text("传输加密（TLS）")
-                        .font(BODY)
-                        .color(p.t.text)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text("开启后 frpc 与 frps 之间走 TLS 加密")
-                        .font(CAPTION)
-                        .color(p.t.text_secondary)
-                        .a11y_hidden(),
-                ),
-        )
-        .child(toggle_switch(p, s.server_form.tls).a11y_hidden());
+        },
+    );
+    let login_fail_exit_row = form_switch(
+        p,
+        "srv-login-fail-exit",
+        "首次登录失败即退出",
+        "关闭时登录失败会持续重试，适合网络抖动场景",
+        s.server_form.login_fail_exit,
+        |s: &mut AppState| {
+            s.server_form.login_fail_exit = !s.server_form.login_fail_exit;
+        },
+    );
 
     card(p)
         .key("server-form")
@@ -1837,7 +1861,34 @@ fn server_form(s: &AppState, p: Paint) -> El {
                 .child(field(p, "Token", !editing, errors.get("token"), token_input).grow(1.4))
                 .child(field(p, "传输协议", false, errors.get("protocol"), proto_input).grow(1.0)),
         )
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(field(p, "用户（user）", false, None, user_input).grow(1.4))
+                .child(
+                    field(
+                        p,
+                        "admin 端口",
+                        false,
+                        errors.get("admin_port"),
+                        admin_port_input,
+                    )
+                    .w(110.0),
+                )
+                .child(
+                    field(
+                        p,
+                        "metrics 端口",
+                        false,
+                        errors.get("metrics_port"),
+                        metrics_port_input,
+                    )
+                    .w(130.0),
+                ),
+        )
         .child(tls_row)
+        .child(login_fail_exit_row)
         .child(
             row()
                 .w_full()
@@ -1895,6 +1946,10 @@ fn server_form(s: &AppState, p: Paint) -> El {
                             instance.server_port = input.port;
                             instance.transport_protocol = input.protocol;
                             instance.transport_tls = tls;
+                            instance.user = input.user;
+                            instance.login_fail_exit = input.login_fail_exit;
+                            instance.admin_port = input.admin_port;
+                            instance.metrics_port = input.metrics_port;
                             let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
                             match rt.upsert_server(instance, input.token) {
                                 Ok(()) => {
@@ -1941,6 +1996,10 @@ fn server_form(s: &AppState, p: Paint) -> El {
                             instance.server_port = input.port;
                             instance.transport_protocol = input.protocol;
                             instance.transport_tls = tls;
+                            instance.user = input.user;
+                            instance.login_fail_exit = input.login_fail_exit;
+                            instance.admin_port = input.admin_port;
+                            instance.metrics_port = input.metrics_port;
                             match rt.upsert_server(instance, input.token) {
                                 Ok(()) => {
                                     s.notice = Some("服务器已保存".to_string());

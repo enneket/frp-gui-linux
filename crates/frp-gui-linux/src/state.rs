@@ -82,6 +82,10 @@ pub struct ServerForm {
     pub token: TextEdit,
     pub protocol: TextEdit,
     pub tls: bool,
+    pub user: TextEdit,
+    pub login_fail_exit: bool,
+    pub admin_port: TextEdit,
+    pub metrics_port: TextEdit,
     /// 保存校验产生的逐字段错误提示。
     pub errors: FieldErrors,
 }
@@ -95,6 +99,10 @@ impl Default for ServerForm {
             token: TextEdit::default(),
             protocol: TextEdit::default(),
             tls: true,
+            user: TextEdit::default(),
+            login_fail_exit: false,
+            admin_port: TextEdit::new("7400".to_string()),
+            metrics_port: TextEdit::new("0".to_string()),
             errors: FieldErrors::default(),
         }
     }
