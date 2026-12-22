@@ -167,6 +167,8 @@ pub enum BgEvent {
         session: u64,
         result: Result<Vec<ProxyStatus>, String>,
     },
+    /// 后台停止 frpc 进程已完成。
+    Stopped { server_id: String },
 }
 
 /// 界面状态。
@@ -375,6 +377,10 @@ pub struct Runtime {
     pub bg_rx: Receiver<BgEvent>,
     /// 是否已有 admin 状态轮询在后台进行，避免请求堆积。
     pub status_in_flight: bool,
+    /// 正在后台停止的服务器 id（frpc 进程仍在退出中）。
+    pub stopping: Option<String>,
+    /// 停止完成后需要自动启动的服务器 id（例如保存服务器后的重启）。
+    pub pending_start: Option<String>,
 }
 
 impl Runtime {
@@ -409,6 +415,8 @@ impl Runtime {
             bg_tx,
             bg_rx,
             status_in_flight: false,
+            stopping: None,
+            pending_start: None,
         };
         // 恢复上次运行中的服务器（开机自启 / 重启应用）；已删除的服务器直接忽略。
         if let Some(id) = rt.app.last_running_server.clone() {
@@ -498,6 +506,12 @@ impl Runtime {
             .cloned()
             .ok_or_else(|| anyhow!("找不到服务器 {server_id}"))?;
 
+        // 上一个 frpc 还在后台退出：等它退完再启动，避免抢 admin 端口。
+        if self.stopping.is_some() {
+            self.pending_start = Some(server_id.to_string());
+            return Ok(());
+        }
+
         let binary = self.ensure_binary()?;
         let token = self.token_for(server_id);
 
@@ -563,17 +577,39 @@ impl Runtime {
         Ok(())
     }
 
-    /// 停止 frpc。
+    /// 停止 frpc（不阻塞界面线程：等待进程退出的工作在后台完成）。
     pub fn stop(&mut self) {
+        self.stop_with_wait(false);
+    }
+
+    /// 停止 frpc 并等待进程真正退出（用于退出应用、删除服务器等必须收尾的场景）。
+    pub fn stop_blocking(&mut self) {
+        self.stop_with_wait(true);
+    }
+
+    fn stop_with_wait(&mut self, wait: bool) {
         let cfg_path = self
             .active_server
             .as_ref()
             .map(|id| paths::server_config_path(id));
+        self.pending_start = None;
         if let Some(mut p) = self.proc.take() {
-            p.stop();
-        }
-        if let Some(cfg) = cfg_path {
-            frpc_ctl::process::clear_pid(&cfg);
+            let server_id = self.active_server.clone().unwrap_or_default();
+            if let Some(cfg) = &cfg_path {
+                frpc_ctl::process::clear_pid(cfg);
+            }
+            if wait {
+                p.stop();
+            } else {
+                self.stopping = Some(server_id.clone());
+                let tx = self.bg_tx.clone();
+                std::thread::spawn(move || {
+                    p.stop();
+                    let _ = tx.send(BgEvent::Stopped { server_id });
+                });
+            }
+        } else if let Some(cfg) = &cfg_path {
+            frpc_ctl::process::clear_pid(cfg);
         }
         self.admin = None;
         self.store = None;
@@ -581,6 +617,7 @@ impl Runtime {
         self.active_server = None;
         self.admin_ok = false;
         self.status_in_flight = false;
+        self.restart_at = None;
     }
 
     /// 用户主动停止：停止 frpc 并清除「上次运行」记录，下次启动不再自动恢复。
@@ -710,7 +747,7 @@ impl Runtime {
             return Err(anyhow!("找不到服务器 {server_id}"));
         }
         if self.active_server.as_deref() == Some(server_id) {
-            self.stop();
+            self.stop_blocking();
         }
         self.app.servers.retain(|s| s.id != server_id);
         if self.app.last_running_server.as_deref() == Some(server_id) {
@@ -961,7 +998,7 @@ pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
 /// 距离下一次需要轮询的时间：后台任务进行中用短间隔，否则按 admin 轮询节奏。
 fn next_wake_delay() -> Option<Duration> {
     let rt = runtime().lock().ok()?;
-    if rt.status_in_flight {
+    if rt.status_in_flight || rt.stopping.is_some() {
         return Some(Duration::from_millis(50));
     }
     if rt.active_server.is_some() {
@@ -1099,7 +1136,7 @@ pub fn install_update_async(state: &mut AppState) {
 /// 重启应用使新安装的版本生效（优先启动系统安装路径的新二进制）。
 pub fn restart_app() {
     if let Ok(mut rt) = runtime().lock() {
-        rt.stop();
+        rt.stop_blocking();
     }
     let installed = PathBuf::from("/usr/bin/frp-gui-linux");
     let exe = if installed.is_file() {
@@ -1199,7 +1236,11 @@ pub fn sync_state(state: &mut AppState) -> bool {
     }
 
     // 处理后台任务回传的结果（admin 状态轮询等），网络 I/O 不在界面线程做。
+    let mut events = Vec::new();
     while let Ok(event) = rt.bg_rx.try_recv() {
+        events.push(event);
+    }
+    for event in events {
         match event {
             BgEvent::Status {
                 server_id,
@@ -1226,6 +1267,17 @@ pub fn sync_state(state: &mut AppState) -> bool {
                         }
                     }
                     Err(_) => rt.admin_ok = false,
+                }
+            }
+            BgEvent::Stopped { server_id } => {
+                if rt.stopping.as_deref() == Some(server_id.as_str()) {
+                    rt.stopping = None;
+                }
+                if let Some(next) = rt.pending_start.take() {
+                    match rt.start(&next) {
+                        Ok(()) => state.notice = Some("frpc 已启动".to_string()),
+                        Err(e) => state.notice = Some(format!("启动失败：{e}")),
+                    }
                 }
             }
         }

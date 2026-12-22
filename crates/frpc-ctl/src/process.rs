@@ -117,6 +117,11 @@ impl FrpcProcess {
         if matches!(self.state, ProcessState::Stopped) {
             return;
         }
+        // Crashed 说明子进程已经被 wait 回收，无需再发信号（避免 pid 复用时误伤）。
+        if matches!(self.state, ProcessState::Crashed(_)) {
+            self.state = ProcessState::Stopped;
+            return;
+        }
         #[cfg(unix)]
         {
             let pid = self.child.id() as i32;
