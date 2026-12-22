@@ -1,7 +1,7 @@
 //! 应用状态（渲染用）与运行时控制器（副作用）。
 
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -156,6 +156,17 @@ pub enum UpdatePhase {
 pub enum UpdateEvent {
     Check(Result<Option<ReleaseInfo>, String>),
     Phase(UpdatePhase),
+}
+
+/// 后台任务（网络请求等耗时操作）发回界面线程的事件。
+pub enum BgEvent {
+    /// 一次 admin 状态轮询的结果。
+    Status {
+        server_id: String,
+        /// 发起请求时的 frpc 会话序号，用于丢弃旧会话的迟到结果。
+        session: u64,
+        result: Result<Vec<ProxyStatus>, String>,
+    },
 }
 
 /// 界面状态。
@@ -359,6 +370,11 @@ pub struct Runtime {
     pub backoff_secs: u32,
     /// frpc 会话序号：每次成功启动递增，界面据此判断何时清空「本次日志」。
     pub session_seq: u64,
+    /// 后台任务事件通道（UI 线程通过它接收网络等耗时操作的结果）。
+    pub bg_tx: Sender<BgEvent>,
+    pub bg_rx: Receiver<BgEvent>,
+    /// 是否已有 admin 状态轮询在后台进行，避免请求堆积。
+    pub status_in_flight: bool,
 }
 
 impl Runtime {
@@ -373,6 +389,7 @@ impl Runtime {
                 None
             }
         };
+        let (bg_tx, bg_rx) = channel();
         let mut rt = Self {
             app,
             creds,
@@ -389,6 +406,9 @@ impl Runtime {
             restart_at: None,
             backoff_secs: 1,
             session_seq: 0,
+            bg_tx,
+            bg_rx,
+            status_in_flight: false,
         };
         // 恢复上次运行中的服务器（开机自启 / 重启应用）；已删除的服务器直接忽略。
         if let Some(id) = rt.app.last_running_server.clone() {
@@ -538,6 +558,7 @@ impl Runtime {
         self.restart_at = None;
         self.backoff_secs = 1;
         self.session_seq += 1;
+        self.status_in_flight = false;
         self.remember_running(Some(server_id));
         Ok(())
     }
@@ -559,6 +580,7 @@ impl Runtime {
         self.log_rx = None;
         self.active_server = None;
         self.admin_ok = false;
+        self.status_in_flight = false;
     }
 
     /// 用户主动停止：停止 frpc 并清除「上次运行」记录，下次启动不再自动恢复。
@@ -927,7 +949,31 @@ pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
     let changed = sync_state(state);
     let update_changed = poll_update(state);
     let expired = tick_notice(state, tx);
+    // 后台任务在跑或 frpc 正在运行时，安排下一次唤醒，保证结果和状态能及时刷新。
+    if !state.demo {
+        if let Some(delay) = next_wake_delay() {
+            tx.wake_after(delay);
+        }
+    }
     changed || update_changed || expired
+}
+
+/// 距离下一次需要轮询的时间：后台任务进行中用短间隔，否则按 admin 轮询节奏。
+fn next_wake_delay() -> Option<Duration> {
+    let rt = runtime().lock().ok()?;
+    if rt.status_in_flight {
+        return Some(Duration::from_millis(50));
+    }
+    if rt.active_server.is_some() {
+        let interval = if rt.admin_ok {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_millis(200)
+        };
+        let remaining = interval.saturating_sub(rt.last_poll.elapsed());
+        return Some(remaining.max(Duration::from_millis(50)));
+    }
+    None
 }
 
 /// 接收后台更新线程发回的事件并更新界面状态；返回是否有变化。
@@ -1152,6 +1198,39 @@ pub fn sync_state(state: &mut AppState) -> bool {
         }
     }
 
+    // 处理后台任务回传的结果（admin 状态轮询等），网络 I/O 不在界面线程做。
+    while let Ok(event) = rt.bg_rx.try_recv() {
+        match event {
+            BgEvent::Status {
+                server_id,
+                session,
+                result,
+            } => {
+                // 旧会话 / 已停止的迟到结果直接丢弃。
+                if session != rt.session_seq
+                    || rt.active_server.as_deref() != Some(server_id.as_str())
+                {
+                    continue;
+                }
+                rt.status_in_flight = false;
+                match result {
+                    Ok(statuses) => {
+                        rt.admin_ok = true;
+                        if let Some(view) =
+                            state.servers.iter_mut().find(|v| v.instance.id == server_id)
+                        {
+                            if view.statuses != statuses {
+                                view.statuses = statuses;
+                                changed = true;
+                            }
+                        }
+                    }
+                    Err(_) => rt.admin_ok = false,
+                }
+            }
+        }
+    }
+
     // 崩溃自动恢复：指数退避 1s/2s/4s…上限 30s
     if rt.app.auto_reconnect {
         if let Some(id) = rt.active_server.clone() {
@@ -1221,7 +1300,7 @@ pub fn sync_state(state: &mut AppState) -> bool {
         }
     }
 
-    // 定时拉取代理状态。
+    // 定时拉取代理状态：请求放到后台线程，界面线程只负责收结果。
     // 还没连上时用短间隔（200ms），连上后回到 1.5s——连接状态能尽快变准，
     // 又不会一直高频打 admin 接口。
     let interval = if rt.admin_ok {
@@ -1231,18 +1310,19 @@ pub fn sync_state(state: &mut AppState) -> bool {
     };
     if rt.last_poll.elapsed() >= interval {
         rt.last_poll = Instant::now();
-        if let (Some(admin), Some(id)) = (rt.admin.clone(), rt.active_server.clone()) {
-            match admin.status() {
-                Ok(statuses) => {
-                    rt.admin_ok = true;
-                    if let Some(view) = state.servers.iter_mut().find(|v| v.instance.id == id) {
-                        if view.statuses != statuses {
-                            view.statuses = statuses;
-                            changed = true;
-                        }
-                    }
-                }
-                Err(_) => rt.admin_ok = false,
+        if !rt.status_in_flight {
+            if let (Some(admin), Some(id)) = (rt.admin.clone(), rt.active_server.clone()) {
+                rt.status_in_flight = true;
+                let session = rt.session_seq;
+                let tx = rt.bg_tx.clone();
+                std::thread::spawn(move || {
+                    let result = admin.status().map_err(|e| e.to_string());
+                    let _ = tx.send(BgEvent::Status {
+                        server_id: id,
+                        session,
+                        result,
+                    });
+                });
             }
         }
     }

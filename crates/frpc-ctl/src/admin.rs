@@ -38,10 +38,20 @@ impl ProxyStatus {
 }
 
 /// admin API 客户端。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AdminClient {
     base: String,
     auth: Option<String>,
+    agent: ureq::Agent,
+}
+
+impl std::fmt::Debug for AdminClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminClient")
+            .field("base", &self.base)
+            .field("auth", &self.auth.is_some())
+            .finish()
+    }
 }
 
 impl AdminClient {
@@ -53,20 +63,24 @@ impl AdminClient {
                 format!("{user}:{password}").as_bytes()
             )))
         };
+        let agent = ureq::Agent::config_builder()
+            // 关掉「非 2xx 即错误」，这样能把服务端返回的错误正文带出来，
+            // 用于区分 token 不匹配 / 配置非法等具体原因。
+            .http_status_as_error(false)
+            // 本地 admin 接口也要有上限，异常时不能无限拖住调用方。
+            .timeout_connect(Some(Duration::from_secs(1)))
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .new_agent();
         Self {
             base: format!("http://127.0.0.1:{port}"),
             auth,
+            agent,
         }
     }
 
     pub(crate) fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String> {
         let url = format!("{}{}", self.base, path);
-        let agent = ureq::Agent::config_builder()
-            // 关掉「非 2xx 即错误」，这样能把服务端返回的错误正文带出来，
-            // 用于区分 token 不匹配 / 配置非法等具体原因。
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
 
         macro_rules! auth {
             ($b:expr) => {{
@@ -79,12 +93,12 @@ impl AdminClient {
         }
 
         let resp = match (method, body) {
-            ("GET", _) => auth!(agent.get(&url)).call(),
-            ("DELETE", _) => auth!(agent.delete(&url)).call(),
-            ("POST", Some(b)) => auth!(agent.post(&url)).send(b),
-            ("POST", None) => auth!(agent.post(&url)).send_empty(),
-            ("PUT", Some(b)) => auth!(agent.put(&url)).send(b),
-            ("PUT", None) => auth!(agent.put(&url)).send_empty(),
+            ("GET", _) => auth!(self.agent.get(&url)).call(),
+            ("DELETE", _) => auth!(self.agent.delete(&url)).call(),
+            ("POST", Some(b)) => auth!(self.agent.post(&url)).send(b),
+            ("POST", None) => auth!(self.agent.post(&url)).send_empty(),
+            ("PUT", Some(b)) => auth!(self.agent.put(&url)).send(b),
+            ("PUT", None) => auth!(self.agent.put(&url)).send_empty(),
             (m, _) => bail!("不支持的 HTTP 方法 {m}"),
         };
 
@@ -107,11 +121,7 @@ impl AdminClient {
     /// 健康检查（不需要鉴权）。
     pub fn healthz(&self) -> Result<bool> {
         let url = format!("{}/healthz", self.base);
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
-        match agent.get(&url).call() {
+        match self.agent.get(&url).call() {
             Ok(r) => Ok(r.status().as_u16() == 200),
             Err(e) => Err(anyhow!("{e}")).context("healthz 请求失败"),
         }
