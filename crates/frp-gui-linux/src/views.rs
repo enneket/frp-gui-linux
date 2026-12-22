@@ -2241,10 +2241,18 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                             .as_ref()
                             .map(|t| !t.custom_domains.is_empty())
                             .unwrap_or(false);
+                        let existing_names: Vec<String> = rt
+                            .app
+                            .servers
+                            .iter()
+                            .find(|x| x.id == sid)
+                            .map(|x| x.tunnels.iter().map(|t| t.name.clone()).collect())
+                            .unwrap_or_default();
                         let input = match crate::validation::validate_tunnel(
                             &s.tunnel_form,
                             editing_name.as_deref(),
                             has_custom_domains,
+                            &existing_names,
                         ) {
                             Ok(input) => input,
                             Err(errors) => {

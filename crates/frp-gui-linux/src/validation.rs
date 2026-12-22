@@ -126,13 +126,14 @@ pub struct TunnelInput {
 
 /// 校验隧道表单。
 ///
-/// 必填：名称（新增时）、本地端口，以及按代理类型而异的公网端口（tcp/udp/sudp/tcpmux）、
-/// 子域名（http/https，编辑已有自定义域名时除外）、SecretKey（stcp/xtcp）。
-/// 本地 IP 留空默认 127.0.0.1。
+/// 必填：名称（新增时，且不能与现有隧道重名）、本地端口，以及按代理类型而异的公网端口
+/// （tcp/udp/sudp/tcpmux）、子域名（http/https，编辑已有自定义域名时除外）、
+/// SecretKey（stcp/xtcp）。本地 IP 留空默认 127.0.0.1。
 pub fn validate_tunnel(
     form: &TunnelForm,
     editing_name: Option<&str>,
     has_custom_domains: bool,
+    existing_names: &[String],
 ) -> Result<TunnelInput, FieldErrors> {
     let mut errors = FieldErrors::default();
 
@@ -142,6 +143,8 @@ pub fn validate_tunnel(
             let n = form.name.text.trim().to_string();
             if n.is_empty() {
                 errors.add("name", "请填写隧道名称");
+            } else if existing_names.iter().any(|existing| existing == &n) {
+                errors.add("name", "隧道名称已存在，请换一个名称");
             }
             n
         }
@@ -300,14 +303,14 @@ mod tests {
         let mut form = tunnel_form(ProxyType::Tcp);
         form.name = TextEdit::default();
         form.local_port = TextEdit::default();
-        let errs = validate_tunnel(&form, None, false).unwrap_err();
+        let errs = validate_tunnel(&form, None, false, &[]).unwrap_err();
         assert!(errs.get("name").is_some());
         assert!(errs.get("local_port").is_some());
         assert!(errs.get("remote_port").is_some());
 
         let mut form = tunnel_form(ProxyType::Tcp);
         form.remote_port = TextEdit::new("60022".to_string());
-        let input = validate_tunnel(&form, None, false).unwrap();
+        let input = validate_tunnel(&form, None, false, &[]).unwrap();
         assert_eq!(input.local_ip, "127.0.0.1");
         assert_eq!(input.remote_port, Some(60022));
         assert_eq!(input.subdomain, None);
@@ -317,17 +320,17 @@ mod tests {
     #[test]
     fn 隧道按类型校验子域名与_secret() {
         let http = tunnel_form(ProxyType::Http);
-        let errs = validate_tunnel(&http, None, false).unwrap_err();
+        let errs = validate_tunnel(&http, None, false, &[]).unwrap_err();
         assert!(errs.get("subdomain").is_some());
         // 已有自定义域名时子域名可留空
-        assert!(validate_tunnel(&http, Some("web"), true).is_ok());
+        assert!(validate_tunnel(&http, Some("web"), true, &[]).is_ok());
 
         let mut http = tunnel_form(ProxyType::Http);
         http.subdomain = TextEdit::new("demo".to_string());
-        assert!(validate_tunnel(&http, None, false).is_ok());
+        assert!(validate_tunnel(&http, None, false, &[]).is_ok());
 
         let stcp = tunnel_form(ProxyType::Stcp);
-        let errs = validate_tunnel(&stcp, None, false).unwrap_err();
+        let errs = validate_tunnel(&stcp, None, false, &[]).unwrap_err();
         assert!(errs.get("secret").is_some());
         assert!(errs.get("remote_port").is_none());
     }
@@ -337,7 +340,18 @@ mod tests {
         let mut form = tunnel_form(ProxyType::Tcp);
         form.remote_port = TextEdit::new("60022".to_string());
         form.local_ip = TextEdit::new("not-an-ip".to_string());
-        let errs = validate_tunnel(&form, None, false).unwrap_err();
+        let errs = validate_tunnel(&form, None, false, &[]).unwrap_err();
         assert!(errs.get("local_ip").is_some());
+    }
+
+    #[test]
+    fn 隧道新增校验重名() {
+        let mut form = tunnel_form(ProxyType::Tcp);
+        form.remote_port = TextEdit::new("60022".to_string());
+        let existing = vec!["web".to_string()];
+        let errs = validate_tunnel(&form, None, false, &existing).unwrap_err();
+        assert!(errs.get("name").is_some());
+        // 编辑时名称不可改，不触发重名校验
+        assert!(validate_tunnel(&form, Some("web"), false, &existing).is_ok());
     }
 }
