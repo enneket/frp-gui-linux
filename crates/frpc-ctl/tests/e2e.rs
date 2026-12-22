@@ -175,14 +175,12 @@ fn frpc_connects_and_store_adds_tunnel_live() {
     store.upsert(&live).expect("store API 新增隧道");
 
     let mut appeared = false;
-    wait_for(Duration::from_secs(20), || {
-        match admin.status() {
-            Ok(list) => {
-                appeared = list.iter().any(|s| s.name == "live-tcp");
-                appeared
-            }
-            Err(_) => false,
+    wait_for(Duration::from_secs(20), || match admin.status() {
+        Ok(list) => {
+            appeared = list.iter().any(|s| s.name == "live-tcp");
+            appeared
         }
+        Err(_) => false,
     });
     assert!(appeared, "store API 新增的隧道没有热生效");
 
@@ -192,14 +190,12 @@ fn frpc_connects_and_store_adds_tunnel_live() {
     // ---- 删除也走 store API ----
     store.delete("live-tcp").expect("store API 删除隧道");
     let mut gone = false;
-    wait_for(Duration::from_secs(20), || {
-        match admin.status() {
-            Ok(list) => {
-                gone = !list.iter().any(|s| s.name == "live-tcp");
-                gone
-            }
-            Err(_) => false,
+    wait_for(Duration::from_secs(20), || match admin.status() {
+        Ok(list) => {
+            gone = !list.iter().any(|s| s.name == "live-tcp");
+            gone
         }
+        Err(_) => false,
     });
     assert!(gone, "store API 删除的隧道还在");
 }

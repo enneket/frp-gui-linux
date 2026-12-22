@@ -55,8 +55,7 @@ pub fn parse_checksums(text: &str) -> std::collections::BTreeMap<String, String>
 
 /// 计算文件的 SHA256（十六进制小写）。
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut f = std::fs::File::open(path)
-        .with_context(|| format!("打开 {}", path.display()))?;
+    let mut f = std::fs::File::open(path).with_context(|| format!("打开 {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -253,9 +252,7 @@ pub(crate) fn download_to(url: &str, dest: &Path) -> Result<()> {
             Err(e) => {
                 last_err = e.to_string();
                 let got = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-                tracing::warn!(
-                    "下载 {url} 中断：{e}（已下载 {got} 字节，下次从断点继续）"
-                );
+                tracing::warn!("下载 {url} 中断：{e}（已下载 {got} 字节，下次从断点继续）");
                 sleep_backoff(attempt);
             }
         }
@@ -281,8 +278,8 @@ fn extract_frpc(archive: &Path, target: &Path) -> Result<()> {
         if name != "frpc" {
             continue;
         }
-        let mut out = std::fs::File::create(target)
-            .with_context(|| format!("创建 {}", target.display()))?;
+        let mut out =
+            std::fs::File::create(target).with_context(|| format!("创建 {}", target.display()))?;
         std::io::copy(&mut entry, &mut out)?;
         return Ok(());
     }

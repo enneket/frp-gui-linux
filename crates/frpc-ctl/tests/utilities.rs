@@ -149,7 +149,10 @@ fn 波浪号路径会被展开成主目录() {
     // 而不是字面量 "~/.config/..." 这种相对路径。
     let expanded = frpc_ctl::paths::expand_home(std::path::Path::new("~/.config/frp-gui-linux"));
     let home = frpc_ctl::paths::home_dir();
-    assert!(!expanded.to_string_lossy().contains('~'), "波浪号没展开: {expanded:?}");
+    assert!(
+        !expanded.to_string_lossy().contains('~'),
+        "波浪号没展开: {expanded:?}"
+    );
     assert_eq!(expanded, home.join(".config").join("frp-gui-linux"));
 
     // 不带波浪号的路径原样返回

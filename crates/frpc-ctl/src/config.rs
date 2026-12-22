@@ -144,7 +144,10 @@ pub fn render_proxy_toml(t: &Tunnel) -> String {
     let mut out = String::new();
     out.push_str("[[proxies]]\n");
     out.push_str(&format!("name = {}\n", escape_toml_string(&t.name)));
-    out.push_str(&format!("type = {}\n", escape_toml_string(t.proxy_type.as_str())));
+    out.push_str(&format!(
+        "type = {}\n",
+        escape_toml_string(t.proxy_type.as_str())
+    ));
     out.push_str(&format!("enabled = {}\n", t.enabled));
     out.push_str(&format!("localIP = {}\n", escape_toml_string(&t.local_ip)));
     out.push_str(&format!("localPort = {}\n", t.local_port));
@@ -172,7 +175,11 @@ pub fn render_proxy_toml(t: &Tunnel) -> String {
             out.push_str(&format!("secretKey = {}\n", escape_toml_string(k)));
         }
         if !t.allow_users.is_empty() {
-            let items: Vec<String> = t.allow_users.iter().map(|u| escape_toml_string(u)).collect();
+            let items: Vec<String> = t
+                .allow_users
+                .iter()
+                .map(|u| escape_toml_string(u))
+                .collect();
             out.push_str(&format!("allowUsers = [{}]\n", items.join(", ")));
         }
     }

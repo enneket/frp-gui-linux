@@ -62,10 +62,9 @@ fn tray_icon(running: bool) -> TrayIcon {
             let total = (SUB * SUB) as f32;
             let i = ((y * S + x) * 4) as usize;
             for c in 0..3 {
-                let v = (bg[c] * bg_hits as f32
-                    + fg[c] * fg_hits as f32
-                    + dot[c] * dot_hits as f32)
-                    / covered;
+                let v =
+                    (bg[c] * bg_hits as f32 + fg[c] * fg_hits as f32 + dot[c] * dot_hits as f32)
+                        / covered;
                 pixels[i + c] = v.round() as u8;
             }
             pixels[i + 3] = (covered / total * 255.0).round() as u8;

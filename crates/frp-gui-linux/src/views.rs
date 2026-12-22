@@ -4,7 +4,10 @@
 //! 发丝线分隔、语义化状态色、轻量动效（弹簧收敛、按压缩放），并跟随系统深浅色。
 
 use rune::tok;
-use rune::{col, el, icon, rich, row, text, text_input, Align, ChromeInsets, Color, Cx, El, Icon, ScrollSpec, Span, TextStyle};
+use rune::{
+    col, el, icon, rich, row, text, text_input, Align, ChromeInsets, Color, Cx, El, Icon,
+    ScrollSpec, Span, TextStyle,
+};
 
 use frpc_ctl::model::ProxyType;
 
@@ -86,7 +89,10 @@ const INPUT_FONT: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0);
 const CAPTION: TextStyle = TextStyle::new(12.0, 400.0).lh(17.0);
 const CAPTION_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(17.0);
 const SECTION: TextStyle = TextStyle::new(12.0, 600.0).lh(16.0).tracking(0.2);
-const NUMBER: TextStyle = TextStyle::new(22.0, 600.0).lh(26.0).tracking(-0.2).features("'tnum' 1");
+const NUMBER: TextStyle = TextStyle::new(22.0, 600.0)
+    .lh(26.0)
+    .tracking(-0.2)
+    .features("'tnum' 1");
 const TYPE_CHIP: TextStyle = TextStyle::new(10.0, 600.0).lh(12.0).tracking(0.4);
 const MONO: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(18.0);
 
@@ -133,8 +139,7 @@ fn card(p: Paint) -> El {
 
 /// 卡片内的发丝分隔线。
 fn separator(p: Paint) -> El {
-    el()
-        .h(p.hair)
+    el().h(p.hair)
         .ml(14.0)
         .mr(14.0)
         .fill(p.t.separator)
@@ -150,8 +155,7 @@ fn section_label(p: Paint, label: &str) -> El {
 
 /// 状态圆点，带一点同色柔光。
 fn dot(_p: Paint, color: Color, size: f32) -> El {
-    el()
-        .size(size, size)
+    el().size(size, size)
         .radius(size / 2.0)
         .fill(color)
         .shadow(0.0, 5.0, color.alpha(0.45))
@@ -204,13 +208,7 @@ fn button(
             Color::WHITE,
             false,
         ),
-        Tone::Secondary => (
-            p.t.control_track,
-            p.t.hover,
-            p.t.press,
-            p.t.text,
-            true,
-        ),
+        Tone::Secondary => (p.t.control_track, p.t.hover, p.t.press, p.t.text, true),
         Tone::Ghost => (
             Color::TRANSPARENT,
             p.t.hover,
@@ -254,14 +252,12 @@ fn button(
 fn toggle_switch(p: Paint, on: bool) -> El {
     let (w, h, k) = (38.0, 22.0, 18.0);
     let inset = (h - k) / 2.0;
-    el()
-        .size(w, h)
+    el().size(w, h)
         .radius(h / 2.0)
         .fill(if on { p.accent } else { p.t.control_off })
         .motion(tok::motion::SNAPPY)
         .child(
-            el()
-                .size(k, k)
+            el().size(k, k)
                 .absolute(if on { w - k - inset } else { inset }, inset)
                 .radius(k / 2.0)
                 .fill(p.t.knob)
@@ -294,28 +290,19 @@ fn style_input(p: Paint, e: El, key: &str, label: &str, placeholder: &str, inval
 }
 
 /// 标签在上的表单字段：必填项在标签后加红色星号，校验失败时在下方显示红色提示。
-fn field(
-    p: Paint,
-    label: &str,
-    required: bool,
-    error: Option<&str>,
-    input: El,
-) -> El {
+fn field(p: Paint, label: &str, required: bool, error: Option<&str>, input: El) -> El {
     let input = if required {
         input.label(format!("{label}（必填）"))
     } else {
         input
     };
-    let mut head = row()
-        .gap(2.0)
-        .center_y()
-        .child(
-            text(label.to_string())
-                .font(CAPTION_MED)
-                .color(p.t.text_secondary)
-                .ml(2.0)
-                .a11y_hidden(),
-        );
+    let mut head = row().gap(2.0).center_y().child(
+        text(label.to_string())
+            .font(CAPTION_MED)
+            .color(p.t.text_secondary)
+            .ml(2.0)
+            .a11y_hidden(),
+    );
     if required {
         head = head.child(
             text("*".to_string())
@@ -369,8 +356,7 @@ fn empty_state(
         .padding(36.0)
         .gap(10.0)
         .child(
-            el()
-                .size(46.0, 46.0)
+            el().size(46.0, 46.0)
                 .radius(23.0)
                 .center()
                 .fill(p.accent.alpha(0.12))
@@ -514,8 +500,7 @@ fn confirm_delete_overlay(s: &AppState, p: Paint) -> Vec<El> {
                 )),
         );
     vec![
-        el()
-            .key("confirm-delete-scrim")
+        el().key("confirm-delete-scrim")
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
@@ -542,118 +527,117 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
         return Vec::new();
     }
     let current = frpc_ctl::update::CURRENT_VERSION;
-    let (title, message, notes, actions): (String, String, Option<String>, Vec<El>) = match &s.update {
-        UpdatePhase::Available(info) => (
-            format!("发现新版本 v{}", info.version),
-            format!("当前版本 v{current}，新版本 v{} 已发布。", info.version),
-            Some(if info.notes.trim().is_empty() {
-                "该版本未提供更新说明。".to_string()
-            } else {
-                truncate_chars(info.notes.trim(), 400)
-            }),
-            vec![
-                button(
-                    p,
-                    Tone::Secondary,
-                    32.0,
-                    "btn-update-later",
-                    "稍后",
-                    None,
-                    |s: &mut AppState| s.show_update = false,
-                ),
-                button(
-                    p,
-                    Tone::Primary,
-                    32.0,
-                    "btn-update-install",
-                    "立即更新",
-                    None,
-                    install_update_async,
-                ),
-            ],
-        ),
-        UpdatePhase::Downloading(info) => (
-            format!("正在下载 v{}", info.version),
-            "正在下载更新安装包，请稍候…".to_string(),
-            None,
-            vec![button(
-                p,
-                Tone::Secondary,
-                32.0,
-                "btn-update-hide",
-                "隐藏",
+    let (title, message, notes, actions): (String, String, Option<String>, Vec<El>) =
+        match &s.update {
+            UpdatePhase::Available(info) => (
+                format!("发现新版本 v{}", info.version),
+                format!("当前版本 v{current}，新版本 v{} 已发布。", info.version),
+                Some(if info.notes.trim().is_empty() {
+                    "该版本未提供更新说明。".to_string()
+                } else {
+                    truncate_chars(info.notes.trim(), 400)
+                }),
+                vec![
+                    button(
+                        p,
+                        Tone::Secondary,
+                        32.0,
+                        "btn-update-later",
+                        "稍后",
+                        None,
+                        |s: &mut AppState| s.show_update = false,
+                    ),
+                    button(
+                        p,
+                        Tone::Primary,
+                        32.0,
+                        "btn-update-install",
+                        "立即更新",
+                        None,
+                        install_update_async,
+                    ),
+                ],
+            ),
+            UpdatePhase::Downloading(info) => (
+                format!("正在下载 v{}", info.version),
+                "正在下载更新安装包，请稍候…".to_string(),
                 None,
-                |s: &mut AppState| s.show_update = false,
-            )],
-        ),
-        UpdatePhase::Installing(info) => (
-            format!("正在安装 v{}", info.version),
-            "请在系统弹出的授权窗口中确认管理员权限，安装完成后重启应用生效。".to_string(),
-            None,
-            vec![button(
-                p,
-                Tone::Secondary,
-                32.0,
-                "btn-update-hide",
-                "隐藏",
+                vec![button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-update-hide",
+                    "隐藏",
+                    None,
+                    |s: &mut AppState| s.show_update = false,
+                )],
+            ),
+            UpdatePhase::Installing(info) => (
+                format!("正在安装 v{}", info.version),
+                "请在系统弹出的授权窗口中确认管理员权限，安装完成后重启应用生效。".to_string(),
                 None,
-                |s: &mut AppState| s.show_update = false,
-            )],
-        ),
-        UpdatePhase::Installed(info) => (
-            format!("更新完成 v{}", info.version),
-            "新版本已安装，重启应用后生效。".to_string(),
-            None,
-            vec![
-                button(
+                vec![button(
                     p,
                     Tone::Secondary,
                     32.0,
-                    "btn-update-later",
-                    "稍后",
+                    "btn-update-hide",
+                    "隐藏",
                     None,
                     |s: &mut AppState| s.show_update = false,
-                ),
-                button(
-                    p,
-                    Tone::Primary,
-                    32.0,
-                    "btn-update-restart",
-                    "重启应用",
-                    None,
-                    |_| restart_app(),
-                ),
-            ],
-        ),
-        UpdatePhase::Failed { message, .. } => (
-            "更新失败".to_string(),
-            message.clone(),
-            None,
-            vec![
-                button(
-                    p,
-                    Tone::Secondary,
-                    32.0,
-                    "btn-update-close",
-                    "关闭",
-                    None,
-                    |s: &mut AppState| s.show_update = false,
-                ),
-                button(
-                    p,
-                    Tone::Primary,
-                    32.0,
-                    "btn-update-retry",
-                    "重试",
-                    None,
-                    install_update_async,
-                ),
-            ],
-        ),
-        UpdatePhase::Idle
-        | UpdatePhase::Checking
-        | UpdatePhase::UpToDate => return Vec::new(),
-    };
+                )],
+            ),
+            UpdatePhase::Installed(info) => (
+                format!("更新完成 v{}", info.version),
+                "新版本已安装，重启应用后生效。".to_string(),
+                None,
+                vec![
+                    button(
+                        p,
+                        Tone::Secondary,
+                        32.0,
+                        "btn-update-later",
+                        "稍后",
+                        None,
+                        |s: &mut AppState| s.show_update = false,
+                    ),
+                    button(
+                        p,
+                        Tone::Primary,
+                        32.0,
+                        "btn-update-restart",
+                        "重启应用",
+                        None,
+                        |_| restart_app(),
+                    ),
+                ],
+            ),
+            UpdatePhase::Failed { message, .. } => (
+                "更新失败".to_string(),
+                message.clone(),
+                None,
+                vec![
+                    button(
+                        p,
+                        Tone::Secondary,
+                        32.0,
+                        "btn-update-close",
+                        "关闭",
+                        None,
+                        |s: &mut AppState| s.show_update = false,
+                    ),
+                    button(
+                        p,
+                        Tone::Primary,
+                        32.0,
+                        "btn-update-retry",
+                        "重试",
+                        None,
+                        install_update_async,
+                    ),
+                ],
+            ),
+            UpdatePhase::Idle | UpdatePhase::Checking | UpdatePhase::UpToDate => return Vec::new(),
+        };
 
     let mut panel = card(p)
         .key("update-dialog")
@@ -691,8 +675,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
     panel = panel.child(row().w_full().justify_end().gap(8.0).children(actions));
 
     vec![
-        el()
-            .key("update-scrim")
+        el().key("update-scrim")
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
@@ -771,15 +754,11 @@ fn titlebar(p: &Paint, chrome: ChromeInsets) -> El {
         .window_drag()
         .child(el().w(reserve))
         .child(
-            el()
-                .grow(1.0)
-                .h_full()
-                .center()
-                .child(
-                    text(APP_TITLE.to_string())
-                        .font(TextStyle::new(13.0, 600.0).lh(18.0).tracking(-0.1))
-                        .color(p.t.text),
-                ),
+            el().grow(1.0).h_full().center().child(
+                text(APP_TITLE.to_string())
+                    .font(TextStyle::new(13.0, 600.0).lh(18.0).tracking(-0.1))
+                    .color(p.t.text),
+            ),
         )
         .child(el().w(reserve))
 }
@@ -860,17 +839,13 @@ fn sidebar(s: &AppState, p: Paint) -> El {
         .border(p.hair, p.t.card_border)
         .shadow(1.0, 2.0, p.t.shadow)
         .child(
-            row()
-                .gap(7.0)
-                .center_y()
-                .child(dot(p, color, 8.0))
-                .child(
-                    text(status)
-                        .font(CAPTION_MED)
-                        .color(p.t.text)
-                        .grow(1.0)
-                        .wrap(),
-                ),
+            row().gap(7.0).center_y().child(dot(p, color, 8.0)).child(
+                text(status)
+                    .font(CAPTION_MED)
+                    .color(p.t.text)
+                    .grow(1.0)
+                    .wrap(),
+            ),
         )
         .child(
             text(server_name)
@@ -879,23 +854,21 @@ fn sidebar(s: &AppState, p: Paint) -> El {
                 .wrap_anywhere(),
         );
 
-    c.child(el().grow(1.0))
-        .child(status_card)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(6.0)
-                .pt(6.0)
-                .child(
-                    text(format!("版本 v{}", frpc_ctl::update::CURRENT_VERSION))
-                        .font(CAPTION)
-                        .color(p.t.text_secondary)
-                        .grow(1.0)
-                        .a11y_hidden(),
-                )
-                .child(sidebar_update_button(s, p)),
-        )
+    c.child(el().grow(1.0)).child(status_card).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .pt(6.0)
+            .child(
+                text(format!("版本 v{}", frpc_ctl::update::CURRENT_VERSION))
+                    .font(CAPTION)
+                    .color(p.t.text_secondary)
+                    .grow(1.0)
+                    .a11y_hidden(),
+            )
+            .child(sidebar_update_button(s, p)),
+    )
 }
 
 /// 侧边栏版本行右侧的更新入口：按更新阶段切换文案与动作。
@@ -918,16 +891,10 @@ fn sidebar_update_button(s: &AppState, p: Paint) -> El {
             |s: &mut AppState| s.show_update = true,
         ),
         UpdatePhase::Installed(_) => ("重启应用".to_string(), Tone::Primary, |_| restart_app()),
-        UpdatePhase::Failed { .. } => (
-            "重试更新".to_string(),
-            Tone::Primary,
-            install_update_async,
-        ),
-        UpdatePhase::Idle | UpdatePhase::UpToDate => (
-            "检查更新".to_string(),
-            Tone::Secondary,
-            check_update_async,
-        ),
+        UpdatePhase::Failed { .. } => ("重试更新".to_string(), Tone::Primary, install_update_async),
+        UpdatePhase::Idle | UpdatePhase::UpToDate => {
+            ("检查更新".to_string(), Tone::Secondary, check_update_async)
+        }
     };
     button(p, tone, 26.0, "btn-check-update", label, None, action)
 }
@@ -952,7 +919,11 @@ fn nav_item(s: &AppState, p: Paint, label: &str, glyph: &'static Icon, tab: Tab)
         .center_y()
         .radius(8.0)
         .fill(fill)
-        .hover(if active { Color::TRANSPARENT } else { p.t.hover })
+        .hover(if active {
+            Color::TRANSPARENT
+        } else {
+            p.t.hover
+        })
         .press(p.t.press)
         .press_scale(0.98)
         .motion(tok::motion::SNAPPY)
@@ -990,7 +961,9 @@ fn main_panel(s: &AppState, p: Paint) -> El {
         Tab::Logs => (
             "日志",
             match s.log_view {
-                LogView::Current => format!("本次运行 · 共 {} 行 · 实时跟随 frpc 输出", s.logs.len()),
+                LogView::Current => {
+                    format!("本次运行 · 共 {} 行 · 实时跟随 frpc 输出", s.logs.len())
+                }
                 LogView::History => format!("归档日志 · 共 {} 份", s.history_files.len()),
             },
         ),
@@ -1174,42 +1147,38 @@ fn overview(s: &AppState, p: Paint) -> El {
                 )
             };
 
-            let hero = card(p)
-                .padding(18.0)
-                .gap(14.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(14.0)
-                        .center_y()
-                        .child(
-                            // 连接状态：带柔光的圆点，一眼可见。
-                            el()
-                                .size(40.0, 40.0)
-                                .radius(20.0)
-                                .center()
-                                .fill(color.alpha(0.16))
-                                .child(dot(p, color, 10.0)),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .gap(4.0)
-                                .child(
-                                    row()
-                                        .gap(8.0)
-                                        .center_y()
-                                        .child(text(name).font(TITLE).color(p.t.text))
-                                        .child(pill(p, &conn.label(), color)),
-                                )
-                                .child(
-                                    text(format!("{addr} · {tunnel_count} 条隧道"))
-                                        .font(CAPTION)
-                                        .color(p.t.text_secondary),
-                                ),
-                        )
-                        .child(action),
-                );
+            let hero = card(p).padding(18.0).gap(14.0).child(
+                row()
+                    .w_full()
+                    .gap(14.0)
+                    .center_y()
+                    .child(
+                        // 连接状态：带柔光的圆点，一眼可见。
+                        el().size(40.0, 40.0)
+                            .radius(20.0)
+                            .center()
+                            .fill(color.alpha(0.16))
+                            .child(dot(p, color, 10.0)),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(4.0)
+                            .child(
+                                row()
+                                    .gap(8.0)
+                                    .center_y()
+                                    .child(text(name).font(TITLE).color(p.t.text))
+                                    .child(pill(p, &conn.label(), color)),
+                            )
+                            .child(
+                                text(format!("{addr} · {tunnel_count} 条隧道"))
+                                    .font(CAPTION)
+                                    .color(p.t.text_secondary),
+                            ),
+                    )
+                    .child(action),
+            );
 
             let stats = row()
                 .w_full()
@@ -1220,12 +1189,7 @@ fn overview(s: &AppState, p: Paint) -> El {
                     s.servers.len().to_string(),
                     p.t.text,
                 ))
-                .child(stat_card(
-                    p,
-                    "隧道",
-                    tunnel_count.to_string(),
-                    p.t.text,
-                ))
+                .child(stat_card(p, "隧道", tunnel_count.to_string(), p.t.text))
                 .child(stat_card(
                     p,
                     "运行中",
@@ -1292,22 +1256,13 @@ fn overview(s: &AppState, p: Paint) -> El {
             .w_full()
             .gap(8.0)
             .child(section_label(p, "偏好设置"))
-            .child(
-                card(p)
-                    .padding(4.0)
-                    .child(auto_reconnect)
-                    .child(autostart),
-            ),
+            .child(card(p).padding(4.0).child(auto_reconnect).child(autostart)),
     );
 
     // 最近日志
     let mut log_body = card(p).padding(14.0).gap(3.0);
     if s.logs.is_empty() {
-        log_body = log_body.child(
-            text("暂无日志")
-                .font(CAPTION)
-                .color(p.t.text_secondary),
-        );
+        log_body = log_body.child(text("暂无日志").font(CAPTION).color(p.t.text_secondary));
     } else {
         for line in s.logs.iter().rev().take(6).rev() {
             log_body = log_body.child(log_line(p, line));
@@ -1349,7 +1304,11 @@ fn stat_card(p: Paint, label: &str, value: String, value_color: Color) -> El {
         .fill(p.t.card)
         .border(p.hair, p.t.card_border)
         .shadow(1.0, 2.0, p.t.shadow)
-        .child(text(label.to_string()).font(CAPTION_MED).color(p.t.text_secondary))
+        .child(
+            text(label.to_string())
+                .font(CAPTION_MED)
+                .color(p.t.text_secondary),
+        )
         .child(text(value).font(NUMBER).color(value_color))
 }
 
@@ -1382,7 +1341,12 @@ fn switch_row(
             col()
                 .grow(1.0)
                 .gap(2.0)
-                .child(text(title.to_string()).font(BODY).color(p.t.text).a11y_hidden())
+                .child(
+                    text(title.to_string())
+                        .font(BODY)
+                        .color(p.t.text)
+                        .a11y_hidden(),
+                )
                 .child(
                     text(description.to_string())
                         .font(CAPTION)
@@ -1714,33 +1678,16 @@ fn server_form(s: &AppState, p: Paint) -> El {
             row()
                 .w_full()
                 .gap(12.0)
-                .child(
-                    field(p, "名称", false, errors.get("name"), name_input).grow(1.0),
-                )
-                .child(
-                    field(p, "frps 地址", true, errors.get("addr"), addr_input).grow(1.6),
-                )
-                .child(
-                    field(p, "端口", true, errors.get("port"), port_input).w(110.0),
-                ),
+                .child(field(p, "名称", false, errors.get("name"), name_input).grow(1.0))
+                .child(field(p, "frps 地址", true, errors.get("addr"), addr_input).grow(1.6))
+                .child(field(p, "端口", true, errors.get("port"), port_input).w(110.0)),
         )
         .child(
             row()
                 .w_full()
                 .gap(12.0)
-                .child(
-                    field(p, "Token", !editing, errors.get("token"), token_input).grow(1.4),
-                )
-                .child(
-                    field(
-                        p,
-                        "传输协议",
-                        false,
-                        errors.get("protocol"),
-                        proto_input,
-                    )
-                    .grow(1.0),
-                ),
+                .child(field(p, "Token", !editing, errors.get("token"), token_input).grow(1.4))
+                .child(field(p, "传输协议", false, errors.get("protocol"), proto_input).grow(1.0)),
         )
         .child(tls_row)
         .child(
@@ -1789,12 +1736,8 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         let mut rt = crate::state::runtime().lock().expect("runtime lock");
                         if let Some(edit_id) = editing_id {
                             // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
-                            let Some(mut instance) = rt
-                                .app
-                                .servers
-                                .iter()
-                                .find(|x| x.id == edit_id)
-                                .cloned()
+                            let Some(mut instance) =
+                                rt.app.servers.iter().find(|x| x.id == edit_id).cloned()
                             else {
                                 s.notice = Some("找不到要编辑的服务器".to_string());
                                 return;
@@ -1810,14 +1753,23 @@ fn server_form(s: &AppState, p: Paint) -> El {
                                     if was_active {
                                         rt.stop();
                                         match rt.start(&edit_id) {
-                                            Ok(crate::state::StartOutcome::Started) => s.notice =
-                                                Some("服务器已保存，frpc 已重启".to_string()),
-                                            Ok(crate::state::StartOutcome::Downloading) => s.notice =
-                                                Some("服务器已保存，正在后台下载 frpc…".to_string()),
-                                            Ok(crate::state::StartOutcome::Queued) => s.notice =
-                                                Some("服务器已保存，frpc 正在重启".to_string()),
-                                            Err(e) => s.notice =
-                                                Some(format!("服务器已保存，但重启失败：{e}")),
+                                            Ok(crate::state::StartOutcome::Started) => {
+                                                s.notice =
+                                                    Some("服务器已保存，frpc 已重启".to_string())
+                                            }
+                                            Ok(crate::state::StartOutcome::Downloading) => {
+                                                s.notice = Some(
+                                                    "服务器已保存，正在后台下载 frpc…".to_string(),
+                                                )
+                                            }
+                                            Ok(crate::state::StartOutcome::Queued) => {
+                                                s.notice =
+                                                    Some("服务器已保存，frpc 正在重启".to_string())
+                                            }
+                                            Err(e) => {
+                                                s.notice =
+                                                    Some(format!("服务器已保存，但重启失败：{e}"))
+                                            }
                                         }
                                     } else {
                                         s.notice = Some("服务器已保存".to_string());
@@ -1929,16 +1881,17 @@ fn tunnel_row(
         _ => "未设置公网地址".to_string(),
     };
 
-    let (state_text, state_color) = match view
-        .statuses
-        .iter()
-        .find(|st| st.name == tunnel.name)
-    {
+    let (state_text, state_color) = match view.statuses.iter().find(|st| st.name == tunnel.name) {
         Some(st) if st.is_running() => ("运行中".to_string(), p.success),
         Some(st) if !st.err.is_empty() => (st.err.clone(), p.danger),
         Some(st) => (st.status.clone(), p.t.text_secondary),
         None => (
-            if tunnel.enabled { "未启动" } else { "已停用" }.to_string(),
+            if tunnel.enabled {
+                "未启动"
+            } else {
+                "已停用"
+            }
+            .to_string(),
             p.t.text_secondary,
         ),
     };
@@ -1965,8 +1918,7 @@ fn tunnel_row(
         .motion(tok::motion::SNAPPY)
         // 代理类型徽标
         .child(
-            el()
-                .w(44.0)
+            el().w(44.0)
                 .h(26.0)
                 .center()
                 .radius(7.0)
@@ -2044,7 +1996,10 @@ fn tunnel_row(
 }
 
 fn tunnel_form(s: &AppState, p: Paint) -> El {
-    let sid = s.current().map(|v| v.instance.id.clone()).unwrap_or_default();
+    let sid = s
+        .current()
+        .map(|v| v.instance.id.clone())
+        .unwrap_or_default();
     let editing = s.editing_tunnel.is_some();
     let kind = s.tunnel_form.kind;
     let needs_remote_port = kind.needs_remote_port();
@@ -2056,7 +2011,11 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         p,
         text_input(&s.tunnel_form.name, INPUT_FONT),
         "tn-name",
-        if editing { "名称（不可修改）" } else { "名称" },
+        if editing {
+            "名称（不可修改）"
+        } else {
+            "名称"
+        },
         "例如：web",
         errors.get("name").is_some(),
     )
@@ -2133,8 +2092,7 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         let selected = s.tunnel_form.kind == k;
         let label = k.as_str().to_uppercase();
         kind_row = kind_row.child(
-            el()
-                .key(format!("tn-type-{}", k.as_str()))
+            el().key(format!("tn-type-{}", k.as_str()))
                 .role("radio")
                 .label(label.clone())
                 .checked(selected)
@@ -2169,7 +2127,11 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                 .child(
                     text(label)
                         .font(if selected { CAPTION_MED } else { CAPTION })
-                        .color(if selected { p.accent } else { p.t.text_secondary }),
+                        .color(if selected {
+                            p.accent
+                        } else {
+                            p.t.text_secondary
+                        }),
                 ),
         );
     }
@@ -2179,9 +2141,13 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
         .padding(18.0)
         .gap(14.0)
         .child(
-            text(if editing { "编辑隧道" } else { "添加隧道" })
-                .font(TITLE)
-                .color(p.t.text),
+            text(if editing {
+                "编辑隧道"
+            } else {
+                "添加隧道"
+            })
+            .font(TITLE)
+            .color(p.t.text),
         )
         .child(
             row()
@@ -2190,7 +2156,11 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                 .child(
                     field(
                         p,
-                        if editing { "名称（不可修改）" } else { "名称" },
+                        if editing {
+                            "名称（不可修改）"
+                        } else {
+                            "名称"
+                        },
                         !editing,
                         errors.get("name"),
                         name_input,
@@ -2198,9 +2168,7 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                     .grow(1.0),
                 )
                 .child(field(p, "本地 IP", false, errors.get("local_ip"), ip_input).grow(1.0))
-                .child(
-                    field(p, "本地端口", true, errors.get("local_port"), lport_input).w(110.0),
-                )
+                .child(field(p, "本地端口", true, errors.get("local_port"), lport_input).w(110.0))
                 .child(
                     field(
                         p,
@@ -2326,7 +2294,11 @@ fn tunnel_form(s: &AppState, p: Paint) -> El {
                         let mut tunnel = match existing {
                             // 编辑时沿用原隧道，保留表单未暴露的字段（启用状态、transport 等）。
                             Some(t) => t,
-                            None => frpc_ctl::model::Tunnel::new(input.name.clone(), kind, input.local_port),
+                            None => frpc_ctl::model::Tunnel::new(
+                                input.name.clone(),
+                                kind,
+                                input.local_port,
+                            ),
                         };
                         tunnel.name = input.name;
                         tunnel.proxy_type = kind;
@@ -2513,20 +2485,15 @@ fn history_logs(s: &AppState, p: Paint) -> El {
     }
 
     let body = if s.history_lines.is_empty() {
-        card(p)
-            .padding(14.0)
-            .grow(1.0)
-            .min_h(0.0)
-            .center()
-            .child(
-                text(if s.selected_history.is_some() {
-                    "该日志文件为空"
-                } else {
-                    "选择左侧的一份归档日志查看内容"
-                })
-                .font(CAPTION)
-                .color(p.t.text_secondary),
-            )
+        card(p).padding(14.0).grow(1.0).min_h(0.0).center().child(
+            text(if s.selected_history.is_some() {
+                "该日志文件为空"
+            } else {
+                "选择左侧的一份归档日志查看内容"
+            })
+            .font(CAPTION)
+            .color(p.t.text_secondary),
+        )
     } else {
         log_card(p, &s.history_lines, false)
     };
@@ -2537,7 +2504,15 @@ fn history_logs(s: &AppState, p: Paint) -> El {
         .min_h(0.0)
         .gap(12.0)
         .child(toolbar)
-        .child(row().w_full().grow(1.0).min_h(0.0).gap(12.0).child(list).child(body))
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(12.0)
+                .child(list)
+                .child(body),
+        )
 }
 
 /// 左侧归档文件列表中的一行。

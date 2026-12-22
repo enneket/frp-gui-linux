@@ -97,7 +97,10 @@ pub fn validate_server(form: &ServerForm, editing: bool) -> Result<ServerInput, 
         protocol_text
     };
     if !TRANSPORT_PROTOCOLS.contains(&protocol.as_str()) {
-        errors.add("protocol", "传输协议仅支持 tcp / kcp / quic / websocket / wss");
+        errors.add(
+            "protocol",
+            "传输协议仅支持 tcp / kcp / quic / websocket / wss",
+        );
     }
 
     if errors.is_empty() {
@@ -279,7 +282,8 @@ mod tests {
 
     #[test]
     fn 服务器编辑时_token_留空保持原值() {
-        let input = validate_server(&server_form("frps.example.com", "7000", "", "TCP"), true).unwrap();
+        let input =
+            validate_server(&server_form("frps.example.com", "7000", "", "TCP"), true).unwrap();
         assert_eq!(input.token, None);
         assert_eq!(input.protocol, "tcp");
         assert_eq!(input.port, 7000);
@@ -291,10 +295,12 @@ mod tests {
         assert!(errs.get("port").is_some());
         assert!(errs.get("protocol").is_some());
 
-        let errs = validate_server(&server_form("1.2.3.4", "70000", "t", "tcp"), false).unwrap_err();
+        let errs =
+            validate_server(&server_form("1.2.3.4", "70000", "t", "tcp"), false).unwrap_err();
         assert!(errs.get("port").is_some());
 
-        let errs = validate_server(&server_form("http://1.2.3.4", "7000", "t", "tcp"), false).unwrap_err();
+        let errs =
+            validate_server(&server_form("http://1.2.3.4", "7000", "t", "tcp"), false).unwrap_err();
         assert!(errs.get("addr").is_some());
     }
 

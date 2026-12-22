@@ -27,8 +27,8 @@ impl StoreClient {
     /// 列出 store 中已有的代理定义（返回嵌套形态的原始 JSON）。
     pub fn list(&self) -> Result<Vec<serde_json::Value>> {
         let text = self.admin.request("GET", "/api/store/proxies", None)?;
-        let raw: serde_json::Value = serde_json::from_str(&text)
-            .with_context(|| format!("解析 store 列表失败: {text}"))?;
+        let raw: serde_json::Value =
+            serde_json::from_str(&text).with_context(|| format!("解析 store 列表失败: {text}"))?;
         Ok(raw
             .get("proxies")
             .and_then(|v| v.as_array())
@@ -39,7 +39,8 @@ impl StoreClient {
     /// 新增一条隧道。
     pub fn create(&self, tunnel: &Tunnel) -> Result<()> {
         let body = serde_json::to_string(&tunnel.to_store_api_json())?;
-        self.admin.request("POST", "/api/store/proxies", Some(&body))?;
+        self.admin
+            .request("POST", "/api/store/proxies", Some(&body))?;
         Ok(())
     }
 
@@ -62,7 +63,10 @@ impl StoreClient {
     pub fn upsert(&self, tunnel: &Tunnel) -> Result<()> {
         let existing = self.list()?;
         let found = existing.iter().any(|p| {
-            p.get("name").and_then(|v| v.as_str()).map(|n| n == tunnel.name) == Some(true)
+            p.get("name")
+                .and_then(|v| v.as_str())
+                .map(|n| n == tunnel.name)
+                == Some(true)
         });
         if found {
             self.update(tunnel)

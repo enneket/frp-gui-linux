@@ -130,7 +130,11 @@ pub struct Tunnel {
     pub locations: Vec<String>,
     #[serde(rename = "httpUser", default, skip_serializing_if = "Option::is_none")]
     pub http_user: Option<String>,
-    #[serde(rename = "httpPassword", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "httpPassword",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub http_password: Option<String>,
     #[serde(default)]
     pub transport: TunnelTransport,
@@ -240,10 +244,7 @@ impl Tunnel {
         let mut map = serde_json::Map::new();
         map.insert("name".into(), self.name.clone().into());
         map.insert("type".into(), self.proxy_type.as_str().into());
-        map.insert(
-            self.proxy_type.as_str().to_string(),
-            self.to_flat_json(),
-        );
+        map.insert(self.proxy_type.as_str().to_string(), self.to_flat_json());
         serde_json::Value::Object(map)
     }
 
@@ -252,10 +253,7 @@ impl Tunnel {
         let obj = value.as_object()?;
         let proxy_type = ProxyType::from_str(obj.get("type")?.as_str()?)?;
         let name = obj.get("name")?.as_str()?.to_string();
-        let local_port = obj
-            .get("localPort")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u16;
+        let local_port = obj.get("localPort").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
         let mut t = Tunnel::new(name, proxy_type, local_port);
         if let Some(ip) = obj.get("localIP").and_then(|v| v.as_str()) {
             t.local_ip = ip.to_string();

@@ -34,11 +34,7 @@ pub fn verify_config(binary: &Path, config_path: &Path) -> Result<()> {
 ///
 /// 走的是真实登录流程，因此能反映鉴权结果；配置里的 `loginFailExit` 不影响本探测，
 /// 因为我们主动给它一个很短的超时。
-pub fn probe_login(
-    binary: &Path,
-    config_path: &Path,
-    timeout_secs: u64,
-) -> Result<ProbeOutcome> {
+pub fn probe_login(binary: &Path, config_path: &Path, timeout_secs: u64) -> Result<ProbeOutcome> {
     let mut child = Command::new(binary)
         .arg("-c")
         .arg(config_path)

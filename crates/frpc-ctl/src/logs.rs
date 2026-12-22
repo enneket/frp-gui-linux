@@ -223,7 +223,14 @@ fn local_parts(secs: i64) -> (i32, i32, i32, i32, i32, i32) {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let (y, mo, d) = civil_from_days(days);
-    (y, mo, d, (rem / 3600) as i32, ((rem % 3600) / 60) as i32, (rem % 60) as i32)
+    (
+        y,
+        mo,
+        d,
+        (rem / 3600) as i32,
+        ((rem % 3600) / 60) as i32,
+        (rem % 60) as i32,
+    )
 }
 
 #[cfg(not(unix))]

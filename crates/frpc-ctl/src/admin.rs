@@ -59,9 +59,10 @@ impl AdminClient {
         let auth = if user.is_empty() && password.is_empty() {
             None
         } else {
-            Some(format!("Basic {}", base64_encode(
-                format!("{user}:{password}").as_bytes()
-            )))
+            Some(format!(
+                "Basic {}",
+                base64_encode(format!("{user}:{password}").as_bytes())
+            ))
         };
         let agent = ureq::Agent::config_builder()
             // 关掉「非 2xx 即错误」，这样能把服务端返回的错误正文带出来，
@@ -105,8 +106,7 @@ impl AdminClient {
         let resp = match resp {
             Ok(r) => r,
             Err(e) => {
-                return Err(anyhow!("{e}"))
-                    .context(format!("admin API {method} {path} 请求失败"))
+                return Err(anyhow!("{e}")).context(format!("admin API {method} {path} 请求失败"))
             }
         };
 
@@ -135,7 +135,9 @@ impl AdminClient {
         let mut out = Vec::new();
         if let Some(map) = raw.as_object() {
             for (kind, list) in map {
-                let Some(items) = list.as_array() else { continue };
+                let Some(items) = list.as_array() else {
+                    continue;
+                };
                 for item in items {
                     let mut st: ProxyStatus = serde_json::from_value(item.clone())
                         .with_context(|| format!("解析代理状态失败: {item}"))?;

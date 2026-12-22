@@ -134,16 +134,13 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo> {
     }
     let gh: GhRelease = serde_json::from_str(&text).context("解析 GitHub Release 响应失败")?;
     let tag = gh.tag_name.trim().to_string();
-    let version = tag
-        .trim_start_matches(|c| c == 'v' || c == 'V')
-        .to_string();
+    let version = tag.trim_start_matches(|c| c == 'v' || c == 'V').to_string();
     if version.is_empty() {
         bail!("GitHub Release 缺少版本号");
     }
     let arch = deb_arch()?;
-    let asset = pick_deb_asset(&gh.assets, &version, arch).ok_or_else(|| {
-        anyhow!("最新版本 v{version} 未提供适合当前架构（{arch}）的 deb 安装包")
-    })?;
+    let asset = pick_deb_asset(&gh.assets, &version, arch)
+        .ok_or_else(|| anyhow!("最新版本 v{version} 未提供适合当前架构（{arch}）的 deb 安装包"))?;
     Ok(ReleaseInfo {
         version,
         tag,
@@ -187,8 +184,7 @@ pub fn download_deb(info: &ReleaseInfo, dir: &Path) -> Result<PathBuf> {
         .filter(|s| s.ends_with(".deb"))
         .ok_or_else(|| anyhow!("更新包文件名非法：{}", info.asset_name))?
         .to_string();
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("创建更新目录 {} 失败", dir.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("创建更新目录 {} 失败", dir.display()))?;
     let dest = dir.join(&file_name);
     if is_deb_file(&dest) {
         return Ok(dest);

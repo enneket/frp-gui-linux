@@ -149,7 +149,10 @@ pub enum UpdatePhase {
     Installing(ReleaseInfo),
     /// 已安装完成，等待重启应用。
     Installed(ReleaseInfo),
-    Failed { info: ReleaseInfo, message: String },
+    Failed {
+        info: ReleaseInfo,
+        message: String,
+    },
 }
 
 /// 后台更新线程发回界面的事件。
@@ -481,9 +484,12 @@ impl Runtime {
             return;
         }
         if let Some(k) = &self.keyring {
-            if k
-                .write(&format!("frp-gui-linux/{server_id}"), server_id, token.as_bytes())
-                .is_ok()
+            if k.write(
+                &format!("frp-gui-linux/{server_id}"),
+                server_id,
+                token.as_bytes(),
+            )
+            .is_ok()
             {
                 return;
             }
@@ -585,13 +591,7 @@ impl Runtime {
         // 日志按天归档（同一天多次启动追加到同一份文件）；同时按保留天数清理过期归档。
         let log_dir = paths::logs_dir(server_id);
         let _ = frpc_ctl::logs::prune_older_than(&log_dir, self.app.log_retention_days, None);
-        let proc = FrpcProcess::spawn(
-            &binary,
-            &cfg_path,
-            buffer.clone(),
-            hub,
-            Some(&log_dir),
-        )?;
+        let proc = FrpcProcess::spawn(&binary, &cfg_path, buffer.clone(), hub, Some(&log_dir))?;
         let _ = frpc_ctl::process::write_pid(&cfg_path, proc.pid());
 
         self.proc = Some(proc);
@@ -722,7 +722,9 @@ impl Runtime {
             file.remove(name)?;
             if let Some(admin) = &self.admin {
                 if let Err(e) = admin.reload() {
-                    tracing::warn!("reload 失败，隧道已从 store 文件移除，下次启动 frpc 时生效: {e}");
+                    tracing::warn!(
+                        "reload 失败，隧道已从 store 文件移除，下次启动 frpc 时生效: {e}"
+                    );
                 }
             }
             self.drop_tunnel_list(server_id, name);
@@ -808,8 +810,12 @@ impl Runtime {
 fn autostart_unit_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
-    base.join("systemd").join("user").join("frp-gui-linux.service")
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")
+        });
+    base.join("systemd")
+        .join("user")
+        .join("frp-gui-linux.service")
 }
 
 /// 是否已安装开机自启单元。
@@ -902,7 +908,8 @@ pub fn demo_scene(s: &mut AppState) {
     s.selected = Some(s.servers[0].instance.id.clone());
     s.logs = vec![
         "2026-12-02 20:10:01.203  INFO  client.go:291  try to connect to server...".to_string(),
-        "2026-12-02 20:10:01.402  INFO  client.go:271  login to server success, get run id".to_string(),
+        "2026-12-02 20:10:01.402  INFO  client.go:271  login to server success, get run id"
+            .to_string(),
         "2026-12-02 20:10:01.405  INFO  proxy.go:117  [web] start proxy success".to_string(),
         "2026-12-02 20:10:01.407  INFO  proxy.go:117  [ssh] start proxy success".to_string(),
     ];
@@ -967,12 +974,7 @@ pub fn refresh_history(s: &mut AppState) {
 
 /// 读取一份归档日志的内容（最多 HISTORY_MAX_LINES 行）。
 pub fn select_history(s: &mut AppState, name: &str) {
-    let Some(info) = s
-        .history_files
-        .iter()
-        .find(|f| f.name == name)
-        .cloned()
-    else {
+    let Some(info) = s.history_files.iter().find(|f| f.name == name).cloned() else {
         return;
     };
     s.selected_history = Some(info.name);
@@ -1093,17 +1095,17 @@ fn apply_update_event(state: &mut AppState, ev: UpdateEvent) {
         }
         UpdateEvent::Check(Ok(None)) => {
             state.update = UpdatePhase::UpToDate;
-            state.notice = Some(format!(
-                "当前已是最新版本 v{}",
-                update::CURRENT_VERSION
-            ));
+            state.notice = Some(format!("当前已是最新版本 v{}", update::CURRENT_VERSION));
         }
         UpdateEvent::Check(Err(message)) => {
             state.update = UpdatePhase::Idle;
             state.notice = Some(format!("检查更新失败：{message}"));
         }
         UpdateEvent::Phase(phase) => {
-            let terminal = matches!(phase, UpdatePhase::Installed(_) | UpdatePhase::Failed { .. });
+            let terminal = matches!(
+                phase,
+                UpdatePhase::Installed(_) | UpdatePhase::Failed { .. }
+            );
             state.update = phase;
             if terminal {
                 state.show_update = true;
@@ -1300,8 +1302,10 @@ pub fn sync_state(state: &mut AppState) -> bool {
                 match result {
                     Ok(statuses) => {
                         rt.admin_ok = true;
-                        if let Some(view) =
-                            state.servers.iter_mut().find(|v| v.instance.id == server_id)
+                        if let Some(view) = state
+                            .servers
+                            .iter_mut()
+                            .find(|v| v.instance.id == server_id)
                         {
                             if view.statuses != statuses {
                                 view.statuses = statuses;
@@ -1318,9 +1322,7 @@ pub fn sync_state(state: &mut AppState) -> bool {
                 }
                 if let Some(next) = rt.pending_start.take() {
                     match rt.start(&next) {
-                        Ok(StartOutcome::Started) => {
-                            state.notice = Some("frpc 已启动".to_string())
-                        }
+                        Ok(StartOutcome::Started) => state.notice = Some("frpc 已启动".to_string()),
                         Ok(StartOutcome::Downloading) => {
                             state.notice = Some("未找到 frpc，正在后台下载…".to_string())
                         }
@@ -1383,8 +1385,7 @@ pub fn sync_state(state: &mut AppState) -> bool {
                                     ));
                                 }
                                 Ok(StartOutcome::Downloading) => {
-                                    state.notice =
-                                        Some("未找到 frpc，正在后台下载…".to_string());
+                                    state.notice = Some("未找到 frpc，正在后台下载…".to_string());
                                 }
                                 Ok(StartOutcome::Queued) => {}
                                 Err(e) => state.notice = Some(format!("重启失败：{e}")),

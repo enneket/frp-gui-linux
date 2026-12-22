@@ -14,7 +14,11 @@ fn daily_log_path_is_named_by_day_and_stable_within_the_day() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_782_000_000);
     let path = daily_log_path(dir.path(), now);
     assert_eq!(path.parent(), Some(dir.path()));
-    assert_eq!(path, daily_log_path(dir.path(), now), "同一天应指向同一份日志");
+    assert_eq!(
+        path,
+        daily_log_path(dir.path(), now),
+        "同一天应指向同一份日志"
+    );
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(name.len(), 12, "文件名应为 YYYYMMDD.log：{name}");
     assert!(name[..8].chars().all(|c| c.is_ascii_digit()));
