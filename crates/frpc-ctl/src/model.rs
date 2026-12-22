@@ -426,15 +426,78 @@ mod tests {
         let from_empty_json: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(AppConfig::default(), from_empty_json);
     }
+
+    #[test]
+    fn 损坏配置会备份并回落默认值() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        let corrupt = "{ not valid json";
+        std::fs::write(&path, corrupt).unwrap();
+
+        let cfg = load_app_config_from(&path);
+        assert_eq!(cfg, AppConfig::default());
+        assert!(!path.exists());
+
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("app.json.corrupt-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), corrupt);
+    }
 }
 
 /// 读取应用配置；不存在时返回默认配置。
+///
+/// 配置文件损坏时先改名备份（`app.json.corrupt-<时间戳>`）再回退默认值，
+/// 避免后续保存把用户原始配置覆盖掉。
 pub fn load_app_config() -> AppConfig {
-    let path = crate::paths::app_config_path();
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => AppConfig::default(),
+    load_app_config_from(&crate::paths::app_config_path())
+}
+
+fn load_app_config_from(path: &std::path::Path) -> AppConfig {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                match backup_corrupt_config(path) {
+                    Some(backup) => tracing::warn!(
+                        "解析配置 {} 失败：{e}；已备份为 {} 并使用默认配置",
+                        path.display(),
+                        backup.display()
+                    ),
+                    None => tracing::warn!(
+                        "解析配置 {} 失败：{e}；备份失败，使用默认配置",
+                        path.display()
+                    ),
+                }
+                AppConfig::default()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => AppConfig::default(),
+        Err(e) => {
+            tracing::warn!("读取配置 {} 失败：{e}；使用默认配置", path.display());
+            AppConfig::default()
+        }
     }
+}
+
+/// 把损坏的配置文件改名保留下来，返回备份路径。
+fn backup_corrupt_config(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut name = path.file_name()?.to_os_string();
+    name.push(format!(".corrupt-{secs}"));
+    let backup = path.with_file_name(name);
+    std::fs::rename(path, &backup).ok().map(|_| backup)
 }
 
 /// 保存应用配置（原子写）。
