@@ -176,7 +176,15 @@ pub fn init(handle: AppHandle<AppState>) {
                     };
                     let mut rt = runtime().lock().expect("runtime lock");
                     match rt.start(&id) {
-                        Ok(()) => s.notice = Some("frpc 已启动".to_string()),
+                        Ok(crate::state::StartOutcome::Started) => {
+                            s.notice = Some("frpc 已启动".to_string())
+                        }
+                        Ok(crate::state::StartOutcome::Downloading) => {
+                            s.notice = Some("未找到 frpc，正在后台下载…".to_string())
+                        }
+                        Ok(crate::state::StartOutcome::Queued) => {
+                            s.notice = Some("正在启动 frpc…".to_string())
+                        }
                         Err(e) => s.notice = Some(format!("启动失败：{e}")),
                     }
                 });

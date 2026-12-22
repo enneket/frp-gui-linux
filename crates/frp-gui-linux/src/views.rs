@@ -1159,7 +1159,15 @@ fn overview(s: &AppState, p: Paint) -> El {
                         let id = view.instance.id.clone();
                         let mut rt = crate::state::runtime().lock().expect("runtime lock");
                         match rt.start(&id) {
-                            Ok(()) => s.notice = Some("frpc 已启动".to_string()),
+                            Ok(crate::state::StartOutcome::Started) => {
+                                s.notice = Some("frpc 已启动".to_string())
+                            }
+                            Ok(crate::state::StartOutcome::Downloading) => {
+                                s.notice = Some("未找到 frpc，正在后台下载…".to_string())
+                            }
+                            Ok(crate::state::StartOutcome::Queued) => {
+                                s.notice = Some("正在启动 frpc…".to_string())
+                            }
                             Err(e) => s.notice = Some(format!("启动失败：{e}")),
                         }
                     },
@@ -1476,7 +1484,15 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
             move |s: &mut AppState| {
                 let mut rt = crate::state::runtime().lock().expect("runtime lock");
                 match rt.start(&id_for_start) {
-                    Ok(()) => s.notice = Some("frpc 已启动".to_string()),
+                    Ok(crate::state::StartOutcome::Started) => {
+                        s.notice = Some("frpc 已启动".to_string())
+                    }
+                    Ok(crate::state::StartOutcome::Downloading) => {
+                        s.notice = Some("未找到 frpc，正在后台下载…".to_string())
+                    }
+                    Ok(crate::state::StartOutcome::Queued) => {
+                        s.notice = Some("正在启动 frpc…".to_string())
+                    }
                     Err(e) => s.notice = Some(format!("启动失败：{e}")),
                 }
             },
@@ -1794,8 +1810,12 @@ fn server_form(s: &AppState, p: Paint) -> El {
                                     if was_active {
                                         rt.stop();
                                         match rt.start(&edit_id) {
-                                            Ok(()) => s.notice =
+                                            Ok(crate::state::StartOutcome::Started) => s.notice =
                                                 Some("服务器已保存，frpc 已重启".to_string()),
+                                            Ok(crate::state::StartOutcome::Downloading) => s.notice =
+                                                Some("服务器已保存，正在后台下载 frpc…".to_string()),
+                                            Ok(crate::state::StartOutcome::Queued) => s.notice =
+                                                Some("服务器已保存，frpc 正在重启".to_string()),
                                             Err(e) => s.notice =
                                                 Some(format!("服务器已保存，但重启失败：{e}")),
                                         }

@@ -169,6 +169,22 @@ pub enum BgEvent {
     },
     /// 后台停止 frpc 进程已完成。
     Stopped { server_id: String },
+    /// 后台下载 frpc 已完成（成功时返回二进制路径）。
+    BinaryReady {
+        server_id: String,
+        result: Result<PathBuf, String>,
+    },
+}
+
+/// 启动请求的处理结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// 已启动。
+    Started,
+    /// 本机没有可用的 frpc，已在后台下载，完成后自动启动。
+    Downloading,
+    /// 前一个 frpc 还在退出（或正在下载），已排队，稍后自动启动。
+    Queued,
 }
 
 /// 界面状态。
@@ -381,6 +397,8 @@ pub struct Runtime {
     pub stopping: Option<String>,
     /// 停止完成后需要自动启动的服务器 id（例如保存服务器后的重启）。
     pub pending_start: Option<String>,
+    /// 正在后台下载 frpc 的服务器 id。
+    pub downloading: Option<String>,
 }
 
 impl Runtime {
@@ -417,6 +435,7 @@ impl Runtime {
             status_in_flight: false,
             stopping: None,
             pending_start: None,
+            downloading: None,
         };
         // 恢复上次运行中的服务器（开机自启 / 重启应用）；已删除的服务器直接忽略。
         if let Some(id) = rt.app.last_running_server.clone() {
@@ -480,24 +499,37 @@ impl Runtime {
         self.app.servers.iter().find(|s| &s.id == id)
     }
 
-    /// 找到可用的 frpc 二进制：随包的优先，其次已下载的，再次系统 PATH。
-    fn ensure_binary(&self) -> Result<PathBuf> {
+    /// 找到本地已有的 frpc 二进制：随包的优先，其次已下载的，再次系统 PATH。
+    fn available_binary(&self) -> Option<PathBuf> {
         if let Some(p) = frpc_ctl::binary::bundled_path() {
-            return Ok(p);
+            return Some(p);
         }
         let mgr = BinaryManager::new(paths::binary_root());
         if let Some(p) = mgr.cached(FRP_VERSION) {
-            return Ok(p);
+            return Some(p);
         }
-        if let Some(p) = mgr.find_system() {
-            return Ok(p);
-        }
-        mgr.download(FRP_VERSION)
-            .with_context(|| format!("下载 frpc v{FRP_VERSION} 失败"))
+        mgr.find_system()
+    }
+
+    /// 在后台下载 frpc，完成后通过 BgEvent::BinaryReady 通知界面线程继续启动。
+    fn begin_binary_download(&mut self, server_id: &str) {
+        self.downloading = Some(server_id.to_string());
+        let tx = self.bg_tx.clone();
+        let sid = server_id.to_string();
+        std::thread::spawn(move || {
+            let mgr = BinaryManager::new(paths::binary_root());
+            let result = mgr
+                .download(FRP_VERSION)
+                .map_err(|e| format!("下载 frpc v{FRP_VERSION} 失败：{e:#}"));
+            let _ = tx.send(BgEvent::BinaryReady {
+                server_id: sid,
+                result,
+            });
+        });
     }
 
     /// 启动指定服务器的 frpc。
-    pub fn start(&mut self, server_id: &str) -> Result<()> {
+    pub fn start(&mut self, server_id: &str) -> Result<StartOutcome> {
         let instance = self
             .app
             .servers
@@ -509,10 +541,18 @@ impl Runtime {
         // 上一个 frpc 还在后台退出：等它退完再启动，避免抢 admin 端口。
         if self.stopping.is_some() {
             self.pending_start = Some(server_id.to_string());
-            return Ok(());
+            return Ok(StartOutcome::Queued);
         }
 
-        let binary = self.ensure_binary()?;
+        // 本机没有 frpc：后台下载，不阻塞界面线程。
+        let Some(binary) = self.available_binary() else {
+            self.pending_start = Some(server_id.to_string());
+            if self.downloading.is_some() {
+                return Ok(StartOutcome::Queued);
+            }
+            self.begin_binary_download(server_id);
+            return Ok(StartOutcome::Downloading);
+        };
         let token = self.token_for(server_id);
 
         let dir = paths::server_dir(server_id);
@@ -574,7 +614,7 @@ impl Runtime {
         self.session_seq += 1;
         self.status_in_flight = false;
         self.remember_running(Some(server_id));
-        Ok(())
+        Ok(StartOutcome::Started)
     }
 
     /// 停止 frpc（不阻塞界面线程：等待进程退出的工作在后台完成）。
@@ -1001,6 +1041,9 @@ fn next_wake_delay() -> Option<Duration> {
     if rt.status_in_flight || rt.stopping.is_some() {
         return Some(Duration::from_millis(50));
     }
+    if rt.downloading.is_some() {
+        return Some(Duration::from_millis(200));
+    }
     if rt.active_server.is_some() {
         let interval = if rt.admin_ok {
             Duration::from_millis(1500)
@@ -1275,8 +1318,39 @@ pub fn sync_state(state: &mut AppState) -> bool {
                 }
                 if let Some(next) = rt.pending_start.take() {
                     match rt.start(&next) {
-                        Ok(()) => state.notice = Some("frpc 已启动".to_string()),
+                        Ok(StartOutcome::Started) => {
+                            state.notice = Some("frpc 已启动".to_string())
+                        }
+                        Ok(StartOutcome::Downloading) => {
+                            state.notice = Some("未找到 frpc，正在后台下载…".to_string())
+                        }
+                        Ok(StartOutcome::Queued) => {}
                         Err(e) => state.notice = Some(format!("启动失败：{e}")),
+                    }
+                }
+            }
+            BgEvent::BinaryReady { server_id, result } => {
+                if rt.downloading.as_deref() != Some(server_id.as_str()) {
+                    continue;
+                }
+                rt.downloading = None;
+                match result {
+                    Ok(_) => {
+                        // 下载期间用户可能已点停止（pending_start 被清空），此时不再自动启动。
+                        if let Some(next) = rt.pending_start.take() {
+                            match rt.start(&next) {
+                                Ok(StartOutcome::Started) => {
+                                    state.notice = Some("frpc 已启动".to_string())
+                                }
+                                Ok(StartOutcome::Downloading) => {}
+                                Ok(StartOutcome::Queued) => {}
+                                Err(e) => state.notice = Some(format!("启动失败：{e}")),
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        rt.pending_start = None;
+                        state.notice = Some(e);
                     }
                 }
             }
@@ -1302,10 +1376,18 @@ pub fn sync_state(state: &mut AppState) -> bool {
                             rt.restart_at = None;
                             let delay = rt.backoff_secs;
                             rt.backoff_secs = (rt.backoff_secs.saturating_mul(2)).min(30);
-                            if rt.start(&id).is_ok() {
-                                state.notice = Some(format!(
-                                    "frpc 异常退出（{code}），已在 {delay}s 后自动重启"
-                                ));
+                            match rt.start(&id) {
+                                Ok(StartOutcome::Started) => {
+                                    state.notice = Some(format!(
+                                        "frpc 异常退出（{code}），已在 {delay}s 后自动重启"
+                                    ));
+                                }
+                                Ok(StartOutcome::Downloading) => {
+                                    state.notice =
+                                        Some("未找到 frpc，正在后台下载…".to_string());
+                                }
+                                Ok(StartOutcome::Queued) => {}
+                                Err(e) => state.notice = Some(format!("重启失败：{e}")),
                             }
                         }
                         Some(_) => {}
