@@ -247,6 +247,10 @@ pub struct AppState {
     pub autostart: bool,
     /// frpc 异常退出后是否自动重启。
     pub auto_reconnect: bool,
+    /// 最小化窗口时是否隐藏到托盘。
+    pub minimize_to_tray: bool,
+    /// 关闭窗口时是否隐藏到托盘（否则直接退出应用）。
+    pub close_to_tray: bool,
     /// 无头截图的演示状态：置位后不再被运行时同步覆盖。
     pub demo: bool,
     /// 日志页当前展示「本次日志」还是「归档日志」。
@@ -289,6 +293,8 @@ impl Default for AppState {
             selected: None,
             autostart: autostart_enabled(),
             auto_reconnect: true,
+            minimize_to_tray: true,
+            close_to_tray: true,
             demo: false,
             log_view: LogView::Current,
             history_files: Vec::new(),
@@ -907,6 +913,44 @@ static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 /// 取得全局运行时。
 pub fn runtime() -> &'static Mutex<Runtime> {
     RUNTIME.get_or_init(|| Mutex::new(Runtime::new()))
+}
+
+/// 保存的窗口句柄：托盘与窗口行为（最小化到托盘）需要。
+static APP_HANDLE: OnceLock<rune::AppHandle<AppState>> = OnceLock::new();
+
+/// 记录窗口句柄，供托盘与窗口行为回调使用。
+pub fn set_app_handle(handle: rune::AppHandle<AppState>) {
+    let _ = APP_HANDLE.set(handle);
+}
+
+/// 用户关闭窗口时的处理：按配置决定隐藏到托盘还是退出应用。
+pub fn on_close_request(tx: &mut Tx) -> rune::CloseResponse {
+    let close_to_tray = runtime()
+        .lock()
+        .map(|rt| rt.app.close_to_tray)
+        .unwrap_or(true);
+    if close_to_tray {
+        rune::CloseResponse::Close
+    } else {
+        tx.quit();
+        rune::CloseResponse::Defer
+    }
+}
+
+/// 窗口可见性变化：开启「最小化到托盘」时，最小化后隐藏窗口，只保留托盘图标。
+pub fn on_window_visibility(visible: bool) {
+    if visible {
+        return;
+    }
+    let minimize_to_tray = runtime()
+        .lock()
+        .map(|rt| rt.app.minimize_to_tray)
+        .unwrap_or(true);
+    if minimize_to_tray {
+        if let Some(handle) = APP_HANDLE.get() {
+            handle.hide();
+        }
+    }
 }
 
 /// 无头截图用的演示状态（不碰磁盘配置，只喂给渲染层）。
@@ -1545,6 +1589,16 @@ pub fn sync_state(state: &mut AppState) -> bool {
     // 自动重连开关（可能在偏好设置里被修改）
     if state.auto_reconnect != rt.app.auto_reconnect {
         state.auto_reconnect = rt.app.auto_reconnect;
+        changed = true;
+    }
+
+    // 托盘行为开关（可能在偏好设置里被修改）
+    if state.minimize_to_tray != rt.app.minimize_to_tray {
+        state.minimize_to_tray = rt.app.minimize_to_tray;
+        changed = true;
+    }
+    if state.close_to_tray != rt.app.close_to_tray {
+        state.close_to_tray = rt.app.close_to_tray;
         changed = true;
     }
 

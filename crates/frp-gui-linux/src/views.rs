@@ -1358,7 +1358,7 @@ fn overview(s: &AppState, p: Paint) -> El {
         p,
         "btn-auto-reconnect",
         "崩溃自动重连",
-        "frpc 异常退出后按 1s → 30s 指数退避自动重启",
+        "frpc 异常退出后按 1s → 30s 退避重启",
         s.auto_reconnect,
         |s: &mut AppState| {
             let target = !s.auto_reconnect;
@@ -1379,9 +1379,10 @@ fn overview(s: &AppState, p: Paint) -> El {
                 }
             }
         },
-    );
+    )
+    .grow(1.0);
 
-    // 偏好：开机自启
+    // 偏好：开机自启（同时把开关状态写入 app.json 的 start_on_login）
     let autostart = switch_row(
         p,
         "btn-autostart",
@@ -1393,18 +1394,95 @@ fn overview(s: &AppState, p: Paint) -> El {
             match crate::state::set_autostart(target) {
                 Ok(()) => {
                     s.autostart = target;
-                    s.notice = None;
+                    let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                    rt.app.start_on_login = target;
+                    match frpc_ctl::model::save_app_config(&rt.app) {
+                        Ok(()) => s.notice = None,
+                        Err(e) => {
+                            rt.app.start_on_login = !target;
+                            s.notice = Some(format!("保存开机自启设置失败：{e}"));
+                        }
+                    }
                 }
                 Err(e) => s.notice = Some(format!("设置开机自启失败：{e}")),
             }
         },
-    );
+    )
+    .grow(1.0);
+
+    // 偏好：最小化到托盘
+    let minimize_to_tray = switch_row(
+        p,
+        "btn-minimize-to-tray",
+        "最小化到托盘",
+        "最小化窗口时隐藏到托盘，不占任务栏",
+        s.minimize_to_tray,
+        |s: &mut AppState| {
+            let target = !s.minimize_to_tray;
+            let mut rt = crate::state::runtime().lock().expect("runtime lock");
+            rt.app.minimize_to_tray = target;
+            match frpc_ctl::model::save_app_config(&rt.app) {
+                Ok(()) => {
+                    s.minimize_to_tray = target;
+                    s.notice = None;
+                }
+                Err(e) => {
+                    rt.app.minimize_to_tray = !target;
+                    s.notice = Some(format!("保存最小化到托盘设置失败：{e}"));
+                }
+            }
+        },
+    )
+    .grow(1.0);
+
+    // 偏好：关闭到托盘
+    let close_to_tray = switch_row(
+        p,
+        "btn-close-to-tray",
+        "关闭到托盘",
+        "关闭窗口时隐藏到托盘，关闭此项则直接退出应用",
+        s.close_to_tray,
+        |s: &mut AppState| {
+            let target = !s.close_to_tray;
+            let mut rt = crate::state::runtime().lock().expect("runtime lock");
+            rt.app.close_to_tray = target;
+            match frpc_ctl::model::save_app_config(&rt.app) {
+                Ok(()) => {
+                    s.close_to_tray = target;
+                    s.notice = None;
+                }
+                Err(e) => {
+                    rt.app.close_to_tray = !target;
+                    s.notice = Some(format!("保存关闭到托盘设置失败：{e}"));
+                }
+            }
+        },
+    )
+    .grow(1.0);
+
     c = c.child(
         col()
             .w_full()
             .gap(8.0)
             .child(section_label(p, "偏好设置"))
-            .child(card(p).padding(4.0).child(auto_reconnect).child(autostart)),
+            .child(
+                card(p)
+                    .padding(4.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(4.0)
+                            .child(auto_reconnect)
+                            .child(autostart),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(4.0)
+                            .child(minimize_to_tray)
+                            .child(close_to_tray),
+                    ),
+            ),
     );
 
     // 最近日志
@@ -1475,7 +1553,6 @@ fn switch_row(
         .label(title)
         .checked(on)
         .focusable(true)
-        .w_full()
         .h(48.0)
         .px(12.0)
         .gap(12.0)

@@ -60,10 +60,13 @@ fn main() {
     // winit 的 sctk-adwaita 用单个无中文标题字体渲染出方块；其他桌面仍保留原生标题栏。
     let app = rune::App::new(spec)
         .titlebar(rune::Titlebar::new(views::TITLEBAR_HEIGHT))
-        .keep_running();
+        .keep_running()
+        .on_close_request(|_, tx| state::on_close_request(tx))
+        .on_visibility(|_, visible, _tx| state::on_window_visibility(visible));
 
+    let handle = app.handle();
+    state::set_app_handle(handle.clone());
     if !is_tooling_run() {
-        let handle = app.handle();
         // 托盘在 Linux 上有自己的线程，单独起一个线程初始化，
         // 免得 DBus 握手卡住首帧。
         std::thread::Builder::new()
