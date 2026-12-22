@@ -252,6 +252,16 @@ fn is_elf_file(path: &Path) -> bool {
 
 /// 下载更新安装包到 `dir`，返回本地路径。已下载且文件有效时直接复用。
 pub fn download_package(info: &ReleaseInfo, dir: &Path) -> Result<PathBuf> {
+    download_package_with_progress(info, dir, &mut |_, _| {})
+}
+
+/// 带下载进度的版本：`progress(已下载字节, 总字节)`；
+/// 总字节在服务端未提供 Content-Length 时为 `None`。
+pub fn download_package_with_progress(
+    info: &ReleaseInfo,
+    dir: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<PathBuf> {
     if info.asset_url.is_empty() {
         bail!("更新包下载地址为空");
     }
@@ -268,10 +278,13 @@ pub fn download_package(info: &ReleaseInfo, dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("创建更新目录 {} 失败", dir.display()))?;
     let dest = dir.join(&file_name);
     if is_valid(&dest) {
+        if let Ok(meta) = std::fs::metadata(&dest) {
+            progress(meta.len(), Some(meta.len()));
+        }
         return Ok(dest);
     }
     let _ = std::fs::remove_file(&dest);
-    crate::binary::download_to(&info.asset_url, &dest)
+    crate::binary::download_to_with_progress(&info.asset_url, &dest, progress)
         .with_context(|| format!("下载 {}", file_name))?;
     if !is_valid(&dest) {
         let _ = std::fs::remove_file(&dest);

@@ -1,8 +1,8 @@
 //! frpc 二进制管理：下载官方发行包、校验 SHA256、解包。
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
@@ -193,7 +193,18 @@ impl BinaryManager {
 /// 网络抖动、连接被重置时保留已下载的字节并从断点继续，
 /// 而不是每次从头再来（发行包十几兆，弱网下从头下代价很大）。
 pub(crate) fn download_to(url: &str, dest: &Path) -> Result<()> {
+    download_to_with_progress(url, dest, &mut |_, _| {})
+}
+
+/// 带下载进度的版本：`progress(已下载字节, 总字节)`；
+/// 服务端未提供 Content-Length 时总字节为 `None`。
+pub(crate) fn download_to_with_progress(
+    url: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<()> {
     const MAX_ATTEMPTS: usize = 8;
+    const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
     let agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -235,16 +246,42 @@ pub(crate) fn download_to(url: &str, dest: &Path) -> Result<()> {
         if have > 0 && !resume {
             let _ = std::fs::remove_file(&part);
         }
+        let base = if resume { have } else { 0 };
+        let total = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|len| base + len);
+        progress(base, total);
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .append(resume)
             .open(&part)
             .with_context(|| format!("打开 {}", part.display()))?;
-        let mut reader = resp.into_body().into_reader();
-        match std::io::copy(&mut reader, &mut f) {
-            Ok(_) => {
+        let copy_result = (|| -> std::io::Result<u64> {
+            let mut reader = resp.into_body().into_reader();
+            let mut buf = [0u8; 64 * 1024];
+            let mut downloaded = base;
+            let mut last_report = Instant::now();
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    return Ok(downloaded);
+                }
+                f.write_all(&buf[..n])?;
+                downloaded += n as u64;
+                if last_report.elapsed() >= PROGRESS_INTERVAL {
+                    progress(downloaded, total);
+                    last_report = Instant::now();
+                }
+            }
+        })();
+        match copy_result {
+            Ok(downloaded) => {
                 drop(f);
+                progress(downloaded, total);
                 std::fs::rename(&part, dest)
                     .with_context(|| format!("重命名 {} -> {}", part.display(), dest.display()))?;
                 return Ok(());
@@ -320,5 +357,45 @@ mod tests {
 
         std::fs::write(bin.join("frpc"), b"x").unwrap();
         assert_eq!(bundled_path_for(&exe), Some(bin.join("frpc")));
+    }
+
+    #[test]
+    fn 下载会回报进度() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world",
+                )
+                .unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("payload.bin");
+        let mut reports = Vec::new();
+        download_to_with_progress(
+            &format!("http://{addr}/payload.bin"),
+            &dest,
+            &mut |downloaded, total| reports.push((downloaded, total)),
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+        assert_eq!(reports.first(), Some(&(0, Some(11))));
+        assert_eq!(reports.last(), Some(&(11, Some(11))));
     }
 }

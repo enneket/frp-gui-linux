@@ -12,8 +12,8 @@ use rune::{
 use frpc_ctl::model::ProxyType;
 
 use crate::state::{
-    check_update_async, install_update_async, restart_app, AppState, ConnState, LogView,
-    PendingDelete, Tab, UpdatePhase,
+    check_update_async, install_update_async, restart_app, AppState, ConnState, DownloadProgress,
+    LogView, PendingDelete, Tab, UpdatePhase,
 };
 
 // ---------- 图标（20pt 网格，线宽 1.5，随元素颜色着色） ----------
@@ -527,9 +527,13 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
         return Vec::new();
     }
     let current = frpc_ctl::update::CURRENT_VERSION;
-    let (title, message, notes, actions): (String, String, Option<String>, Vec<El>) = match &s
-        .update
-    {
+    let (title, message, notes, progress, actions): (
+        String,
+        String,
+        Option<String>,
+        Option<DownloadProgress>,
+        Vec<El>,
+    ) = match &s.update {
         UpdatePhase::Available(info) => (
             format!("发现新版本 v{}", info.version),
             format!("当前版本 v{current}，新版本 v{} 已发布。", info.version),
@@ -538,6 +542,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
             } else {
                 info.notes.trim().to_string()
             }),
+            None,
             vec![
                 button(
                     p,
@@ -563,6 +568,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
             format!("正在下载 v{}", info.version),
             "正在下载更新安装包，请稍候…".to_string(),
             None,
+            Some(s.update_progress),
             vec![button(
                 p,
                 Tone::Secondary,
@@ -584,6 +590,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
                 }
             },
             None,
+            None,
             vec![button(
                 p,
                 Tone::Secondary,
@@ -597,6 +604,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
         UpdatePhase::Installed(info) => (
             format!("更新完成 v{}", info.version),
             "新版本已安装，重启应用后生效。".to_string(),
+            None,
             None,
             vec![
                 button(
@@ -622,6 +630,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
         UpdatePhase::Failed { message, .. } => (
             "更新失败".to_string(),
             message.clone(),
+            None,
             None,
             vec![
                 button(
@@ -664,6 +673,9 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
                 .w_full()
                 .wrap(),
         );
+    if let Some(progress) = progress {
+        panel = panel.child(download_progress(p, progress));
+    }
     if let Some(notes) = notes {
         let style = update_notes_style(p);
         let body = rune_kit::Markdown::new(notes)
@@ -708,6 +720,73 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
             .center()
             .child(panel),
     ]
+}
+
+/// 更新包下载进度：大小/百分比文字 + 圆角进度条；总大小未知时显示循环滑动条。
+fn download_progress(p: Paint, progress: DownloadProgress) -> El {
+    let downloaded = progress.downloaded;
+    let total = progress.total.filter(|&t| t > 0);
+    let ratio = total.map(|t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+    let (detail, percent) = match (total, ratio) {
+        (Some(t), Some(r)) => (
+            format!("{} / {}", format_bytes(downloaded), format_bytes(t)),
+            format!("{}%", (r * 100.0).round() as u32),
+        ),
+        _ => (
+            format!("已下载 {}", format_bytes(downloaded)),
+            "下载中".to_string(),
+        ),
+    };
+    let fill = el().h_full().radius(3.0).fill(p.accent);
+    let fill = match ratio {
+        Some(r) => fill.w_frac(r).motion(tok::motion::SNAPPY),
+        None => fill
+            .w_frac(0.25)
+            .looping(rune::LoopSpec::slide(1.4, [-1.0, 0.0], [4.0, 0.0])),
+    };
+    let mut bar = row()
+        .w_full()
+        .h(6.0)
+        .radius(3.0)
+        .fill(p.t.control_track)
+        .clip_rounded(3.0)
+        .role("progressbar")
+        .label("下载进度")
+        .child(fill);
+    if let Some(r) = ratio {
+        let percent_value = format!("{}%", (r * 100.0).round());
+        bar = bar
+            .range_value(f64::from(r), 0.0, 1.0)
+            .a11y_value(percent_value);
+    }
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .gap(8.0)
+                .child(text(detail).font(CAPTION).color(p.t.text_secondary))
+                .child(text(percent).font(CAPTION_MED).color(p.t.text)),
+        )
+        .child(bar)
+}
+
+/// 把字节数格式化为易读大小。
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// 更新说明的 Markdown 样式：贴合弹窗的紧凑字号与主题配色。

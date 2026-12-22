@@ -155,10 +155,19 @@ pub enum UpdatePhase {
     },
 }
 
+/// 更新包下载进度。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub downloaded: u64,
+    /// 服务端未提供 Content-Length 时为 `None`。
+    pub total: Option<u64>,
+}
+
 /// 后台更新线程发回界面的事件。
 pub enum UpdateEvent {
     Check(Result<Option<ReleaseInfo>, String>),
     Phase(UpdatePhase),
+    Progress(DownloadProgress),
 }
 
 /// 后台任务（网络请求等耗时操作）发回界面线程的事件。
@@ -229,6 +238,8 @@ pub struct AppState {
     pub logs_session: u64,
     /// 应用更新阶段。
     pub update: UpdatePhase,
+    /// 更新包下载进度。
+    pub update_progress: DownloadProgress,
     /// 更新后台线程的事件通道；没有进行中的后台任务时为 None。
     pub update_rx: Option<Receiver<UpdateEvent>>,
     /// 是否展示更新弹窗（发现新版本、下载/安装进度、错误或完成提示）。
@@ -261,6 +272,7 @@ impl Default for AppState {
             retention_input: TextEdit::new("7".to_string()),
             logs_session: 0,
             update: UpdatePhase::Idle,
+            update_progress: DownloadProgress::default(),
             update_rx: None,
             show_update: false,
         }
@@ -1030,7 +1042,23 @@ pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
     let expired = tick_notice(state, tx);
     // 后台任务在跑或 frpc 正在运行时，安排下一次唤醒，保证结果和状态能及时刷新。
     if !state.demo {
-        if let Some(delay) = next_wake_delay() {
+        let delay = next_wake_delay();
+        // 更新检查/下载线程没有自己的唤醒手段，靠定时轮询把进度与结果送进界面。
+        let update_delay = state.update_rx.as_ref().map(|_| {
+            if matches!(
+                state.update,
+                UpdatePhase::Checking | UpdatePhase::Downloading(_)
+            ) {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(500)
+            }
+        });
+        let delay = match (delay, update_delay) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(delay) = delay {
             tx.wake_after(delay);
         }
     }
@@ -1089,8 +1117,12 @@ fn poll_update(state: &mut AppState) -> bool {
 
 fn apply_update_event(state: &mut AppState, ev: UpdateEvent) {
     match ev {
+        UpdateEvent::Progress(progress) => {
+            state.update_progress = progress;
+        }
         UpdateEvent::Check(Ok(Some(info))) => {
             state.update = UpdatePhase::Available(info);
+            state.update_progress = DownloadProgress::default();
             state.show_update = true;
         }
         UpdateEvent::Check(Ok(None)) => {
@@ -1148,12 +1180,19 @@ pub fn install_update_async(state: &mut AppState) {
         return;
     }
     state.update = UpdatePhase::Downloading(info.clone());
+    state.update_progress = DownloadProgress::default();
     state.show_update = true;
     let (tx, rx) = channel();
     state.update_rx = Some(rx);
     std::thread::spawn(move || {
         let dir = paths::data_dir().join("updates");
-        let package = match update::download_package(&info, &dir) {
+        let mut on_progress = |downloaded: u64, total: Option<u64>| {
+            let _ = tx.send(UpdateEvent::Progress(DownloadProgress {
+                downloaded,
+                total,
+            }));
+        };
+        let package = match update::download_package_with_progress(&info, &dir, &mut on_progress) {
             Ok(path) => path,
             Err(e) => {
                 let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Failed {
