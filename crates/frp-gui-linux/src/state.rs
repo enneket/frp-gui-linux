@@ -11,6 +11,7 @@ use frpc_ctl::binary::{BinaryManager, FRP_VERSION};
 use frpc_ctl::config::{self, FrpcConfig};
 use frpc_ctl::credentials::{random_admin_password, Credentials};
 use frpc_ctl::logs::{LogBuffer, LogFileInfo, LogHub};
+use frpc_ctl::metrics::{self, MetricsSnapshot};
 use frpc_ctl::model::{AppConfig, ProxyType, ServerInstance, Tunnel};
 use frpc_ctl::paths;
 use frpc_ctl::process::{FrpcProcess, ProcessState};
@@ -213,6 +214,12 @@ pub enum BgEvent {
     },
     /// 后台服务器连通性 / 登录探测已完成。
     ServerProbe { result: ServerProbe },
+    /// 后台指标采集已完成。
+    Metrics {
+        server_id: String,
+        session: u64,
+        result: Result<MetricsSnapshot, String>,
+    },
 }
 
 /// 服务器连接测试状态。
@@ -260,6 +267,12 @@ pub struct AppState {
     pub server_probe: ServerProbe,
     /// 配置预览弹窗；为 None 时不展示。
     pub config_preview: Option<ConfigPreview>,
+    /// 当前运行中服务器的指标快照。
+    pub metrics: Option<MetricsSnapshot>,
+    /// 指标采集失败信息。
+    pub metrics_error: Option<String>,
+    /// 已同步的指标会话序号。
+    pub metrics_session: u64,
     pub show_server_form: bool,
     pub show_tunnel_form: bool,
     /// 正在编辑的服务器 id；为空表示表单用于新增。
@@ -313,6 +326,9 @@ impl Default for AppState {
             tunnel_form: TunnelForm::default(),
             server_probe: ServerProbe::Idle,
             config_preview: None,
+            metrics: None,
+            metrics_error: None,
+            metrics_session: 0,
             show_server_form: false,
             show_tunnel_form: false,
             editing_server: None,
@@ -370,7 +386,11 @@ impl AppState {
             })
             .unwrap_or_default();
         let admin_port = pick_admin_port(7400, &taken);
+        let mut metrics_taken = taken;
+        metrics_taken.push(admin_port);
+        let metrics_port = pick_admin_port(7500, &metrics_taken);
         form.admin_port = TextEdit::new(admin_port.to_string());
+        form.metrics_port = TextEdit::new(metrics_port.to_string());
         self.server_form = form;
         self.editing_server = None;
         self.server_probe = ServerProbe::Idle;
@@ -498,6 +518,10 @@ pub struct Runtime {
     pub downloading: Option<String>,
     /// 是否有后台连接测试在进行。
     pub probing: bool,
+    /// 是否有后台指标采集在进行。
+    pub metrics_in_flight: bool,
+    /// 上次采集指标的时刻。
+    pub last_metrics_poll: Instant,
 }
 
 impl Runtime {
@@ -536,6 +560,8 @@ impl Runtime {
             pending_start: None,
             downloading: None,
             probing: false,
+            metrics_in_flight: false,
+            last_metrics_poll: Instant::now() - Duration::from_secs(10),
         };
         // 恢复上次运行中的服务器（开机自启 / 重启应用）；已删除的服务器直接忽略。
         if let Some(id) = rt.app.last_running_server.clone() {
@@ -707,6 +733,29 @@ impl Runtime {
             }
         }
 
+        // metrics 端口同样避让，避免 frpc 因 metricsServer 端口冲突启动失败。
+        if instance.metrics_port != 0 {
+            let mut metrics_taken = taken.clone();
+            metrics_taken.push(instance.admin_port);
+            if !frpc_ctl::admin::is_port_free(instance.metrics_port)
+                || metrics_taken.contains(&instance.metrics_port)
+            {
+                let next = pick_admin_port(instance.metrics_port, &metrics_taken);
+                if next != instance.metrics_port {
+                    tracing::info!(
+                        "metrics 端口 {} 已被占用，自动改用 {}",
+                        instance.metrics_port,
+                        next
+                    );
+                    instance.metrics_port = next;
+                    if let Some(slot) = self.app.servers.iter_mut().find(|s| s.id == server_id) {
+                        slot.metrics_port = next;
+                    }
+                    let _ = frpc_ctl::model::save_app_config(&self.app);
+                }
+            }
+        }
+
         let text = self.render_server_config(&instance);
         config::write_atomic(&cfg_path, text.as_bytes(), 0o600)?;
 
@@ -743,6 +792,8 @@ impl Runtime {
         self.backoff_secs = 1;
         self.session_seq += 1;
         self.status_in_flight = false;
+        self.metrics_in_flight = false;
+        self.last_metrics_poll = Instant::now() - Duration::from_secs(10);
         self.remember_running(Some(server_id));
         Ok(StartOutcome::Started)
     }
@@ -787,6 +838,7 @@ impl Runtime {
         self.active_server = None;
         self.admin_ok = false;
         self.status_in_flight = false;
+        self.metrics_in_flight = false;
         self.restart_at = None;
     }
 
@@ -1430,7 +1482,7 @@ pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
 /// 距离下一次需要轮询的时间：后台任务进行中用短间隔，否则按 admin 轮询节奏。
 fn next_wake_delay() -> Option<Duration> {
     let rt = runtime().lock().ok()?;
-    if rt.status_in_flight || rt.stopping.is_some() || rt.probing {
+    if rt.status_in_flight || rt.stopping.is_some() || rt.probing || rt.metrics_in_flight {
         return Some(Duration::from_millis(50));
     }
     if rt.downloading.is_some() {
@@ -1643,6 +1695,19 @@ pub fn sync_state(state: &mut AppState) -> bool {
         changed = true;
     }
 
+    // 指标跟随 frpc 会话；停止后清空。
+    if state.metrics_session != rt.session_seq {
+        state.metrics_session = rt.session_seq;
+        state.metrics = None;
+        state.metrics_error = None;
+        changed = true;
+    }
+    if rt.active_server.is_none() && (state.metrics.is_some() || state.metrics_error.is_some()) {
+        state.metrics = None;
+        state.metrics_error = None;
+        changed = true;
+    }
+
     // 日志增量
     if let Some(rx) = &rt.log_rx {
         let mut batch = Vec::new();
@@ -1766,6 +1831,38 @@ pub fn sync_state(state: &mut AppState) -> bool {
                     changed = true;
                 }
             }
+            BgEvent::Metrics {
+                server_id,
+                session,
+                result,
+            } => {
+                if session != rt.session_seq
+                    || rt.active_server.as_deref() != Some(server_id.as_str())
+                {
+                    continue;
+                }
+                rt.metrics_in_flight = false;
+                match result {
+                    Ok(snapshot) => {
+                        if state.metrics.as_ref() != Some(&snapshot) {
+                            state.metrics = Some(snapshot);
+                            changed = true;
+                        }
+                        if state.metrics_error.take().is_some() {
+                            changed = true;
+                        }
+                    }
+                    Err(e) => {
+                        if state.metrics_error.as_deref() != Some(e.as_str()) {
+                            state.metrics_error = Some(e);
+                            changed = true;
+                        }
+                        if state.metrics.take().is_some() {
+                            changed = true;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1868,6 +1965,36 @@ pub fn sync_state(state: &mut AppState) -> bool {
                         result,
                     });
                 });
+            }
+        }
+    }
+
+    // 定时采集 metricsServer 指标（2s 一次，后台线程请求）。
+    if let Some(id) = rt.active_server.clone() {
+        if rt.last_metrics_poll.elapsed() >= Duration::from_secs(2) {
+            rt.last_metrics_poll = Instant::now();
+            if !rt.metrics_in_flight {
+                let port = rt
+                    .app
+                    .servers
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.metrics_port)
+                    .unwrap_or(0);
+                if port != 0 {
+                    rt.metrics_in_flight = true;
+                    let session = rt.session_seq;
+                    let tx = rt.bg_tx.clone();
+                    std::thread::spawn(move || {
+                        let result = metrics::fetch(port, Duration::from_secs(2))
+                            .map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(BgEvent::Metrics {
+                            server_id: id,
+                            session,
+                            result,
+                        });
+                    });
+                }
             }
         }
     }

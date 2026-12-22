@@ -12,6 +12,7 @@ frp **客户端**（frpc）的 Linux 桌面图形界面，用 Rust + [Rune](http
 - **隧道管理**：增删改隧道（tcp / udp / http / https / stcp / xtcp / sudp / tcpmux），本地端口、公网端口、子域名、SecretKey，支持逐条启用 / 停用。
 - **热生效**：隧道变更走 frp v0.72 的 store 接口（`/api/store/proxies`），**不需要重启 frpc**；store API 不可用时自动降级为「写 store.json + `/api/reload`」。
 - **启停与状态**：启动/停止 frpc，区分「连接中 / 已连接 / 重连中 / 失败」，逐条隧道显示运行状态与错误。
+- **运行指标**：定时采集 frpc metricsServer（`metrics_port`），在概览页展示内存占用与协程数；若指标中包含 `traffic_in` / `traffic_out`，同时展示入站/出站流量。
 - **日志**：分「本次日志」与「归档日志」两个视图。本次日志实时跟随 frpc 输出（内存保留最近 5000 行）；归档日志按天归档，同一天的 frpc 输出写入同一份带日期的日志文件，保留天数可配置（默认 7 天，0 表示永久保留），到期自动清理。
 - **系统托盘**：应用图标（运行中镜筒绿色、停止灰色）；菜单可启停、显示窗口、退出。关闭窗口后进程留在托盘。
 - **开机自启**：用 `systemd --user` 单元，免密；会记住上次运行中的服务器，启动后自动恢复运行（手动停止后则不恢复）。
@@ -217,5 +218,5 @@ crates/
 
 - 同一时间只运行一台服务器的 frpc（多台服务器可分别配置，切换启动）。
 - 不含证书管理：https 隧道走 frps 侧已有的域名与证书。
-- 流量曲线未做（当前只显示隧道运行状态）。
+- frp v0.72 的 frpc metricsServer 只暴露 Go 运行时指标（内存、goroutine 等），不提供按隧道或总流量计数；界面已采集并展示运行时指标，并在指标中出现 `traffic_in` / `traffic_out` 时展示流量。
 - AppImage 需要联网下载 `appimagetool`；离线环境建议用 deb。

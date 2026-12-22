@@ -1347,8 +1347,8 @@ fn main_panel(s: &AppState, p: Paint) -> El {
         _ => Vec::new(),
     };
 
-    // 概览页内容固定在一屏内，不启用滚动；日志页外壳固定、仅日志卡片内部滚动；其余页面保留滚动。
-    let scrollable = !matches!(s.tab, Tab::Overview | Tab::Logs);
+    // 日志页外壳固定、仅日志卡片内部滚动；其余页面保留滚动。
+    let scrollable = !matches!(s.tab, Tab::Logs);
     let mut scroll = col()
         .key(if scrollable { "page" } else { "page-static" })
         .w_full()
@@ -1529,7 +1529,21 @@ fn overview(s: &AppState, p: Paint) -> El {
                     p.success,
                 ));
 
-            c = c.child(col().w_full().gap(18.0).child(hero).child(stats));
+            let metrics = metrics_section(
+                p,
+                v.instance.metrics_port,
+                v.conn.is_running(),
+                s.metrics.as_ref(),
+                s.metrics_error.as_deref(),
+            );
+            c = c.child(
+                col()
+                    .w_full()
+                    .gap(18.0)
+                    .child(hero)
+                    .child(stats)
+                    .child(metrics),
+            );
         }
     }
 
@@ -1699,6 +1713,103 @@ fn overview(s: &AppState, p: Paint) -> El {
     );
 
     c
+}
+
+/// 运行指标区块：内存、协程与流量（若 frpc 提供）。
+fn metrics_section(
+    p: Paint,
+    metrics_port: u16,
+    running: bool,
+    snapshot: Option<&frpc_ctl::metrics::MetricsSnapshot>,
+    error: Option<&str>,
+) -> El {
+    let mut body = card(p).padding(14.0).gap(8.0);
+    if !running {
+        body = body.child(
+            text("frpc 启动后采集运行指标与流量统计")
+                .font(CAPTION)
+                .color(p.t.text_secondary),
+        );
+    } else if metrics_port == 0 {
+        body = body.child(
+            text("未启用 metrics 端口：在服务器编辑中填写 metrics 端口（例如 7500）后即可采集运行指标与流量")
+                .font(CAPTION)
+                .color(p.t.text_secondary)
+                .wrap(),
+        );
+    } else if let Some(err) = error {
+        body = body.child(
+            text(format!("指标采集失败：{err}"))
+                .font(CAPTION)
+                .color(p.danger)
+                .wrap(),
+        );
+    } else if let Some(snap) = snapshot {
+        let memory = snap
+            .memory_bytes
+            .map(format_bytes)
+            .unwrap_or_else(|| "—".to_string());
+        let goroutines = snap
+            .goroutines
+            .map(|g| g.to_string())
+            .unwrap_or_else(|| "—".to_string());
+        let traffic_in = snap
+            .traffic_in_bytes
+            .map(format_bytes)
+            .unwrap_or_else(|| "—".to_string());
+        let traffic_out = snap
+            .traffic_out_bytes
+            .map(format_bytes)
+            .unwrap_or_else(|| "—".to_string());
+        body = body.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(metric_tile(p, "内存占用", memory))
+                .child(metric_tile(p, "协程数", goroutines))
+                .child(metric_tile(p, "入站流量", traffic_in))
+                .child(metric_tile(p, "出站流量", traffic_out)),
+        );
+        if !snap.has_traffic() {
+            body = body.child(
+                text("当前 frpc 版本仅暴露运行时指标，未提供流量计数")
+                    .font(CAPTION)
+                    .color(p.t.text_secondary)
+                    .wrap(),
+            );
+        }
+    } else {
+        body = body.child(
+            text("等待首次指标采集…")
+                .font(CAPTION)
+                .color(p.t.text_secondary),
+        );
+    }
+    let label = if metrics_port == 0 {
+        "运行指标".to_string()
+    } else {
+        format!("运行指标 · metrics 端口 {metrics_port}")
+    };
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(section_label(p, &label))
+        .child(body)
+}
+
+fn metric_tile(p: Paint, label: &str, value: String) -> El {
+    col()
+        .grow(1.0)
+        .gap(3.0)
+        .padding(12.0)
+        .radius(10.0)
+        .fill(p.t.control_track)
+        .child(
+            text(label.to_string())
+                .font(CAPTION_MED)
+                .color(p.t.text_secondary),
+        )
+        .child(text(value).font(BODY_MED).color(p.t.text))
 }
 
 fn stat_card(p: Paint, label: &str, value: String, value_color: Color) -> El {
@@ -2237,7 +2348,7 @@ fn server_form(s: &AppState, p: Paint) -> El {
                     };
                     let tls = input.tls;
                     let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                    let mut taken: Vec<u16> = rt
+                    let other_ports: Vec<u16> = rt
                         .app
                         .servers
                         .iter()
@@ -2245,9 +2356,6 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         .flat_map(|x| [x.admin_port, x.metrics_port])
                         .filter(|p| *p != 0)
                         .collect();
-                    if input.metrics_port != 0 {
-                        taken.push(input.metrics_port);
-                    }
                     let original_admin_port = editing_id.as_ref().and_then(|id| {
                         rt.app
                             .servers
@@ -2255,19 +2363,53 @@ fn server_form(s: &AppState, p: Paint) -> El {
                             .find(|x| &x.id == id)
                             .map(|x| x.admin_port)
                     });
-                    let keep_own_port = original_admin_port == Some(input.admin_port)
-                        && editing_id.as_deref() == rt.active_server.as_deref();
-                    let admin_port = if taken.contains(&input.admin_port)
-                        || (!keep_own_port && !frpc_ctl::admin::is_port_free(input.admin_port))
+                    let original_metrics_port = editing_id.as_ref().and_then(|id| {
+                        rt.app
+                            .servers
+                            .iter()
+                            .find(|x| &x.id == id)
+                            .map(|x| x.metrics_port)
+                    });
+                    let active = editing_id.as_deref() == rt.active_server.as_deref();
+                    let keep_own_admin = original_admin_port == Some(input.admin_port) && active;
+                    let mut admin_taken = other_ports.clone();
+                    if input.metrics_port != 0 {
+                        admin_taken.push(input.metrics_port);
+                    }
+                    let admin_port = if admin_taken.contains(&input.admin_port)
+                        || (!keep_own_admin && !frpc_ctl::admin::is_port_free(input.admin_port))
                     {
-                        crate::state::pick_admin_port(input.admin_port, &taken)
+                        crate::state::pick_admin_port(input.admin_port, &admin_taken)
                     } else {
                         input.admin_port
                     };
-                    let port_suffix = if admin_port != input.admin_port {
-                        format!("，admin 端口已自动调整为 {admin_port}")
+                    let keep_own_metrics =
+                        original_metrics_port == Some(input.metrics_port) && active;
+                    let metrics_port = if input.metrics_port != 0 {
+                        let mut metrics_taken = other_ports;
+                        metrics_taken.push(admin_port);
+                        if metrics_taken.contains(&input.metrics_port)
+                            || (!keep_own_metrics
+                                && !frpc_ctl::admin::is_port_free(input.metrics_port))
+                        {
+                            crate::state::pick_admin_port(input.metrics_port, &metrics_taken)
+                        } else {
+                            input.metrics_port
+                        }
                     } else {
+                        0
+                    };
+                    let mut notes = Vec::new();
+                    if admin_port != input.admin_port {
+                        notes.push(format!("admin 端口已自动调整为 {admin_port}"));
+                    }
+                    if metrics_port != input.metrics_port {
+                        notes.push(format!("metrics 端口已自动调整为 {metrics_port}"));
+                    }
+                    let port_suffix = if notes.is_empty() {
                         String::new()
+                    } else {
+                        format!("，{}", notes.join("，"))
                     };
                     if let Some(edit_id) = editing_id {
                         // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
@@ -2285,7 +2427,7 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         instance.user = input.user;
                         instance.login_fail_exit = input.login_fail_exit;
                         instance.admin_port = admin_port;
-                        instance.metrics_port = input.metrics_port;
+                        instance.metrics_port = metrics_port;
                         let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
                         match rt.upsert_server(instance, input.token) {
                             Ok(()) => {
@@ -2338,7 +2480,7 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         instance.user = input.user;
                         instance.login_fail_exit = input.login_fail_exit;
                         instance.admin_port = admin_port;
-                        instance.metrics_port = input.metrics_port;
+                        instance.metrics_port = metrics_port;
                         match rt.upsert_server(instance, input.token) {
                             Ok(()) => {
                                 s.notice = Some(format!("服务器已保存{port_suffix}"));
