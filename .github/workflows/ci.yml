@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链（含 fmt / clippy）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Cargo 构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 安装系统构建依赖
+        run: sudo ./scripts/bootstrap.sh --with-build-tools
+
+      - name: 代码格式检查
+        run: cargo fmt --all -- --check
+
+      - name: Clippy 检查
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 单元与集成测试
+        run: ./scripts/dev.sh test --workspace
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 构建产物
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 安装系统构建与无头渲染依赖
+        run: sudo ./scripts/bootstrap.sh --with-build-tools
+
+      - name: 构建调试版 GUI
+        run: ./scripts/dev.sh build -p frp-gui-linux
+
+      - name: 准备 frpc / frps
+        run: |
+          set -euo pipefail
+          FRP_VERSION="$(sed -n 's/^pub const FRP_VERSION: &str = "\(.*\)";/\1/p' crates/frpc-ctl/src/binary.rs | head -1)"
+          test -n "$FRP_VERSION"
+          ASSET="frp_${FRP_VERSION}_linux_amd64.tar.gz"
+          BASE="https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}"
+          mkdir -p /tmp/frp-e2e /tmp/frp-download
+          curl -fL --retry 5 --retry-all-errors --connect-timeout 20 -o "/tmp/frp-download/$ASSET" "$BASE/$ASSET"
+          curl -fL --retry 5 --retry-all-errors --connect-timeout 20 -o /tmp/frp-download/frp_sha256_checksums.txt "$BASE/frp_sha256_checksums.txt"
+          EXPECTED="$(awk -v n="$ASSET" '$2 == n { print $1 }' /tmp/frp-download/frp_sha256_checksums.txt)"
+          ACTUAL="$(sha256sum "/tmp/frp-download/$ASSET" | awk '{ print $1 }')"
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
+          tar -xzf "/tmp/frp-download/$ASSET" -C /tmp/frp-e2e --strip-components=1 \
+            "frp_${FRP_VERSION}_linux_amd64/frpc" \
+            "frp_${FRP_VERSION}_linux_amd64/frps"
+
+      - name: 无头渲染冒烟
+        run: |
+          set -euo pipefail
+          env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/frp-gui-linux --scene demo --snap /tmp/demo.png
+          test -s /tmp/demo.png
+
+      - name: 本地端到端验收
+        env:
+          FRP_BIN_DIR: /tmp/frp-e2e
+        run: ./scripts/e2e-local.sh
+
+      - name: 上传截图（便于排查失败）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: |
+            /tmp/demo.png
+            /tmp/frp-gui-linux-e2e.png
+          if-no-files-found: ignore
