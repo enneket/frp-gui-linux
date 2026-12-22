@@ -1,6 +1,6 @@
 //! 应用状态（渲染用）与运行时控制器（副作用）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -211,6 +211,18 @@ pub enum BgEvent {
         server_id: String,
         result: Result<PathBuf, String>,
     },
+    /// 后台服务器连通性 / 登录探测已完成。
+    ServerProbe { result: ServerProbe },
+}
+
+/// 服务器连接测试状态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ServerProbe {
+    #[default]
+    Idle,
+    Running,
+    Ok(String),
+    Failed(String),
 }
 
 /// 启动请求的处理结果。
@@ -234,6 +246,8 @@ pub struct AppState {
     pub notice_timer: Option<(String, f64)>,
     pub server_form: ServerForm,
     pub tunnel_form: TunnelForm,
+    /// 服务器表单的连接测试状态。
+    pub server_probe: ServerProbe,
     pub show_server_form: bool,
     pub show_tunnel_form: bool,
     /// 正在编辑的服务器 id；为空表示表单用于新增。
@@ -285,6 +299,7 @@ impl Default for AppState {
             notice_timer: None,
             server_form: ServerForm::default(),
             tunnel_form: TunnelForm::default(),
+            server_probe: ServerProbe::Idle,
             show_server_form: false,
             show_tunnel_form: false,
             editing_server: None,
@@ -324,12 +339,14 @@ impl AppState {
         self.show_server_form = false;
         self.editing_server = None;
         self.server_form.errors = FieldErrors::default();
+        self.server_probe = ServerProbe::Idle;
     }
 
     /// 打开空白的新增服务器表单。
     pub fn open_new_server_form(&mut self) {
         self.server_form = ServerForm::default();
         self.editing_server = None;
+        self.server_probe = ServerProbe::Idle;
         self.show_server_form = true;
     }
 
@@ -452,6 +469,8 @@ pub struct Runtime {
     pub pending_start: Option<String>,
     /// 正在后台下载 frpc 的服务器 id。
     pub downloading: Option<String>,
+    /// 是否有后台连接测试在进行。
+    pub probing: bool,
 }
 
 impl Runtime {
@@ -489,6 +508,7 @@ impl Runtime {
             stopping: None,
             pending_start: None,
             downloading: None,
+            probing: false,
         };
         // 恢复上次运行中的服务器（开机自启 / 重启应用）；已删除的服务器直接忽略。
         if let Some(id) = rt.app.last_running_server.clone() {
@@ -556,7 +576,7 @@ impl Runtime {
     }
 
     /// 找到本地已有的 frpc 二进制：随包的优先，其次已下载的，再次系统 PATH。
-    fn available_binary(&self) -> Option<PathBuf> {
+    pub fn available_binary(&self) -> Option<PathBuf> {
         if let Some(p) = frpc_ctl::binary::bundled_path() {
             return Some(p);
         }
@@ -953,6 +973,91 @@ pub fn on_window_visibility(visible: bool) {
     }
 }
 
+/// 在后台测试服务器连通性与登录，避免阻塞界面线程。
+pub fn probe_server_async(input: crate::validation::ServerInput, token: Option<String>) {
+    let mut rt = runtime().lock().expect("runtime lock");
+    if rt.probing {
+        return;
+    }
+    rt.probing = true;
+    let binary = rt.available_binary();
+    let tx = rt.bg_tx.clone();
+    drop(rt);
+    std::thread::spawn(move || {
+        let result = run_server_probe(&input, token.as_deref(), binary.as_deref());
+        let _ = tx.send(BgEvent::ServerProbe { result });
+    });
+}
+
+fn run_server_probe(
+    input: &crate::validation::ServerInput,
+    token: Option<&str>,
+    binary: Option<&Path>,
+) -> ServerProbe {
+    use frpc_ctl::admin::{find_free_port, probe_tcp, Reachability};
+    match probe_tcp(&input.addr, input.port, Duration::from_secs(3)) {
+        Reachability::Reachable => {}
+        Reachability::DnsFailure(e) => return ServerProbe::Failed(format!("DNS 解析失败：{e}")),
+        Reachability::ConnectFailure(e) => {
+            return ServerProbe::Failed(format!("无法连接 {}:{}：{e}", input.addr, input.port))
+        }
+    }
+    let Some(binary) = binary else {
+        return ServerProbe::Ok(format!(
+            "TCP 可达 {}:{}；未找到 frpc，跳过登录探测",
+            input.addr, input.port
+        ));
+    };
+    let Some(token) = token.filter(|t| !t.is_empty()) else {
+        return ServerProbe::Failed("TCP 可达，但缺少 Token，无法进行登录探测".to_string());
+    };
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("frp-gui-probe-{}-{nanos}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return ServerProbe::Failed(format!("创建临时目录失败：{e}"));
+    }
+    let cfg_path = dir.join("frpc.toml");
+    let mut instance = ServerInstance::new("probe", "probe", input.addr.clone());
+    instance.server_port = input.port;
+    instance.user = input.user.clone();
+    instance.transport_protocol = input.protocol.clone();
+    instance.transport_tls = input.tls;
+    // 登录失败立刻退出，才能用退出码判断鉴权是否成功。
+    instance.login_fail_exit = true;
+    instance.admin_port = find_free_port(17400, 200).unwrap_or(0);
+    instance.metrics_port = 0;
+    let text = config::render(&FrpcConfig {
+        server: &instance,
+        token: Some(token),
+        admin_password: "probe",
+        store_path: &dir.join("store.json"),
+        static_proxies: &[],
+    });
+    let result = if let Err(e) = std::fs::write(&cfg_path, text) {
+        ServerProbe::Failed(format!("写入临时配置失败：{e}"))
+    } else {
+        match frpc_ctl::verify::probe_login(binary, &cfg_path, 4) {
+            Ok(frpc_ctl::verify::ProbeOutcome::StillRunning) => ServerProbe::Ok(format!(
+                "连接成功：{}:{}，登录鉴权通过",
+                input.addr, input.port
+            )),
+            Ok(frpc_ctl::verify::ProbeOutcome::Exited(code)) => ServerProbe::Failed(format!(
+                "TCP 可达，但登录失败（frpc 退出码 {code}），请检查 Token、传输协议与 TLS 设置"
+            )),
+            Ok(frpc_ctl::verify::ProbeOutcome::Timeout) => {
+                ServerProbe::Failed("登录探测超时，请检查网络与 frps 配置".to_string())
+            }
+            Err(e) => ServerProbe::Failed(format!("登录探测失败：{e}")),
+        }
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 /// 无头截图用的演示状态（不碰磁盘配置，只喂给渲染层）。
 pub fn demo_scene(s: &mut AppState) {
     s.demo = true;
@@ -1144,7 +1249,7 @@ pub fn poll_state(state: &mut AppState, tx: &mut Tx) -> bool {
 /// 距离下一次需要轮询的时间：后台任务进行中用短间隔，否则按 admin 轮询节奏。
 fn next_wake_delay() -> Option<Duration> {
     let rt = runtime().lock().ok()?;
-    if rt.status_in_flight || rt.stopping.is_some() {
+    if rt.status_in_flight || rt.stopping.is_some() || rt.probing {
         return Some(Duration::from_millis(50));
     }
     if rt.downloading.is_some() {
@@ -1471,6 +1576,13 @@ pub fn sync_state(state: &mut AppState) -> bool {
                         rt.pending_start = None;
                         state.notice = Some(e);
                     }
+                }
+            }
+            BgEvent::ServerProbe { result } => {
+                rt.probing = false;
+                if state.show_server_form {
+                    state.server_probe = result;
+                    changed = true;
                 }
             }
         }

@@ -370,6 +370,37 @@ fn field(p: Paint, label: &str, required: bool, error: Option<&str>, input: El) 
     c
 }
 
+/// 服务器连接测试的结果提示条。
+fn probe_banner(p: Paint, probe: &crate::state::ServerProbe) -> Option<El> {
+    use crate::state::ServerProbe;
+    let (color, message) = match probe {
+        ServerProbe::Idle => return None,
+        ServerProbe::Running => (p.t.text_secondary, "正在测试连接与登录…".to_string()),
+        ServerProbe::Ok(msg) => (p.success, msg.clone()),
+        ServerProbe::Failed(msg) => (p.danger, msg.clone()),
+    };
+    Some(
+        row()
+            .key("server-probe-banner")
+            .w_full()
+            .padding(10.0)
+            .radius(10.0)
+            .gap(9.0)
+            .center_y()
+            .fill(color.alpha(0.12))
+            .border(p.hair, color.alpha(0.28))
+            .child(dot(p, color, 7.0))
+            .child(
+                text(message)
+                    .font(CAPTION_MED)
+                    .color(p.t.text)
+                    .grow(1.0)
+                    .wrap()
+                    .a11y_hidden(),
+            ),
+    )
+}
+
 fn notice_banner(p: Paint, notice: &str) -> El {
     row()
         .w_full()
@@ -1757,6 +1788,7 @@ fn server_row(s: &AppState, p: Paint, view: &crate::state::ServerView) -> El {
                 };
                 s.editing_server = Some(id_for_edit.clone());
                 s.selected = Some(id_for_edit.clone());
+                s.server_probe = crate::state::ServerProbe::Idle;
                 s.show_server_form = true;
             },
         ))
@@ -1910,7 +1942,47 @@ fn server_form(s: &AppState, p: Paint) -> El {
         },
     );
 
-    card(p)
+    let probing = matches!(s.server_probe, crate::state::ServerProbe::Running);
+    let probe_button = button(
+        p,
+        Tone::Secondary,
+        32.0,
+        "btn-test-server",
+        if probing {
+            "测试中…"
+        } else {
+            "测试连接"
+        },
+        None,
+        |s: &mut AppState| {
+            if matches!(s.server_probe, crate::state::ServerProbe::Running) {
+                return;
+            }
+            let editing_id = s.editing_server.clone();
+            let input =
+                match crate::validation::validate_server(&s.server_form, editing_id.is_some()) {
+                    Ok(input) => input,
+                    Err(errors) => {
+                        s.notice = errors.first().map(str::to_string);
+                        s.server_form.errors = errors;
+                        return;
+                    }
+                };
+            s.server_form.errors = crate::validation::FieldErrors::default();
+            let token = match input.token.clone() {
+                Some(t) => Some(t),
+                None => {
+                    let rt = crate::state::runtime().lock().expect("runtime lock");
+                    editing_id.as_deref().and_then(|id| rt.token_for(id))
+                }
+            };
+            s.server_probe = crate::state::ServerProbe::Running;
+            s.notice = None;
+            crate::state::probe_server_async(input, token);
+        },
+    );
+
+    let mut form = card(p)
         .key("server-form")
         .padding(18.0)
         .gap(14.0)
@@ -1965,129 +2037,134 @@ fn server_form(s: &AppState, p: Paint) -> El {
                 ),
         )
         .child(tls_row)
-        .child(login_fail_exit_row)
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .child(button(
-                    p,
-                    Tone::Ghost,
-                    32.0,
-                    "btn-cancel-server",
-                    "取消",
-                    None,
-                    |s: &mut AppState| {
-                        s.close_server_form();
-                    },
-                ))
-                .child(button(
-                    p,
-                    Tone::Primary,
-                    32.0,
-                    "btn-save-server",
-                    "保存",
-                    None,
-                    |s: &mut AppState| {
-                        let editing_id = s.editing_server.clone();
-                        let input = match crate::validation::validate_server(
-                            &s.server_form,
-                            editing_id.is_some(),
-                        ) {
-                            Ok(input) => input,
-                            Err(errors) => {
-                                s.notice = errors.first().map(str::to_string);
-                                s.server_form.errors = errors;
-                                return;
-                            }
-                        };
-                        s.server_form.errors = crate::validation::FieldErrors::default();
-                        let label = if input.name.is_empty() {
-                            input.addr.clone()
-                        } else {
-                            input.name.clone()
-                        };
-                        let tls = s.server_form.tls;
-                        let mut rt = crate::state::runtime().lock().expect("runtime lock");
-                        if let Some(edit_id) = editing_id {
-                            // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
-                            let Some(mut instance) =
-                                rt.app.servers.iter().find(|x| x.id == edit_id).cloned()
-                            else {
-                                s.notice = Some("找不到要编辑的服务器".to_string());
-                                return;
-                            };
-                            instance.name = label;
-                            instance.server_addr = input.addr;
-                            instance.server_port = input.port;
-                            instance.transport_protocol = input.protocol;
-                            instance.transport_tls = tls;
-                            instance.user = input.user;
-                            instance.login_fail_exit = input.login_fail_exit;
-                            instance.admin_port = input.admin_port;
-                            instance.metrics_port = input.metrics_port;
-                            let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
-                            match rt.upsert_server(instance, input.token) {
-                                Ok(()) => {
-                                    if was_active {
-                                        rt.stop();
-                                        match rt.start(&edit_id) {
-                                            Ok(crate::state::StartOutcome::Started) => {
-                                                s.notice =
-                                                    Some("服务器已保存，frpc 已重启".to_string())
-                                            }
-                                            Ok(crate::state::StartOutcome::Downloading) => {
-                                                s.notice = Some(
-                                                    "服务器已保存，正在后台下载 frpc…".to_string(),
-                                                )
-                                            }
-                                            Ok(crate::state::StartOutcome::Queued) => {
-                                                s.notice =
-                                                    Some("服务器已保存，frpc 正在重启".to_string())
-                                            }
-                                            Err(e) => {
-                                                s.notice =
-                                                    Some(format!("服务器已保存，但重启失败：{e}"))
-                                            }
-                                        }
-                                    } else {
-                                        s.notice = Some("服务器已保存".to_string());
-                                    }
-                                    s.close_server_form();
-                                }
-                                Err(e) => s.notice = Some(format!("保存失败：{e}")),
-                            }
-                        } else {
-                            let id =
-                                frpc_ctl::model::ServerInstance::derive_id(&input.addr, input.port);
-                            if rt.app.servers.iter().any(|x| x.id == id) {
-                                let message =
-                                    "该地址与端口的服务器已存在，请在列表中直接编辑".to_string();
-                                s.notice = Some(message.clone());
-                                s.server_form.errors.add("addr", message);
-                                return;
-                            }
-                            let mut instance =
-                                frpc_ctl::model::ServerInstance::new(id, label, input.addr);
-                            instance.server_port = input.port;
-                            instance.transport_protocol = input.protocol;
-                            instance.transport_tls = tls;
-                            instance.user = input.user;
-                            instance.login_fail_exit = input.login_fail_exit;
-                            instance.admin_port = input.admin_port;
-                            instance.metrics_port = input.metrics_port;
-                            match rt.upsert_server(instance, input.token) {
-                                Ok(()) => {
-                                    s.notice = Some("服务器已保存".to_string());
-                                    s.close_server_form();
-                                }
-                                Err(e) => s.notice = Some(format!("保存失败：{e}")),
-                            }
+        .child(login_fail_exit_row);
+
+    if let Some(banner) = probe_banner(p, &s.server_probe) {
+        form = form.child(banner);
+    }
+
+    form = form.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(probe_button)
+            .child(el().grow(1.0))
+            .child(button(
+                p,
+                Tone::Ghost,
+                32.0,
+                "btn-cancel-server",
+                "取消",
+                None,
+                |s: &mut AppState| {
+                    s.close_server_form();
+                },
+            ))
+            .child(button(
+                p,
+                Tone::Primary,
+                32.0,
+                "btn-save-server",
+                "保存",
+                None,
+                |s: &mut AppState| {
+                    let editing_id = s.editing_server.clone();
+                    let input = match crate::validation::validate_server(
+                        &s.server_form,
+                        editing_id.is_some(),
+                    ) {
+                        Ok(input) => input,
+                        Err(errors) => {
+                            s.notice = errors.first().map(str::to_string);
+                            s.server_form.errors = errors;
+                            return;
                         }
-                    },
-                )),
-        )
+                    };
+                    s.server_form.errors = crate::validation::FieldErrors::default();
+                    let label = if input.name.is_empty() {
+                        input.addr.clone()
+                    } else {
+                        input.name.clone()
+                    };
+                    let tls = input.tls;
+                    let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                    if let Some(edit_id) = editing_id {
+                        // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
+                        let Some(mut instance) =
+                            rt.app.servers.iter().find(|x| x.id == edit_id).cloned()
+                        else {
+                            s.notice = Some("找不到要编辑的服务器".to_string());
+                            return;
+                        };
+                        instance.name = label;
+                        instance.server_addr = input.addr;
+                        instance.server_port = input.port;
+                        instance.transport_protocol = input.protocol;
+                        instance.transport_tls = tls;
+                        instance.user = input.user;
+                        instance.login_fail_exit = input.login_fail_exit;
+                        instance.admin_port = input.admin_port;
+                        instance.metrics_port = input.metrics_port;
+                        let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
+                        match rt.upsert_server(instance, input.token) {
+                            Ok(()) => {
+                                if was_active {
+                                    rt.stop();
+                                    match rt.start(&edit_id) {
+                                        Ok(crate::state::StartOutcome::Started) => {
+                                            s.notice = Some("服务器已保存，frpc 已重启".to_string())
+                                        }
+                                        Ok(crate::state::StartOutcome::Downloading) => {
+                                            s.notice =
+                                                Some("服务器已保存，正在后台下载 frpc…".to_string())
+                                        }
+                                        Ok(crate::state::StartOutcome::Queued) => {
+                                            s.notice =
+                                                Some("服务器已保存，frpc 正在重启".to_string())
+                                        }
+                                        Err(e) => {
+                                            s.notice =
+                                                Some(format!("服务器已保存，但重启失败：{e}"))
+                                        }
+                                    }
+                                } else {
+                                    s.notice = Some("服务器已保存".to_string());
+                                }
+                                s.close_server_form();
+                            }
+                            Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                        }
+                    } else {
+                        let id =
+                            frpc_ctl::model::ServerInstance::derive_id(&input.addr, input.port);
+                        if rt.app.servers.iter().any(|x| x.id == id) {
+                            let message =
+                                "该地址与端口的服务器已存在，请在列表中直接编辑".to_string();
+                            s.notice = Some(message.clone());
+                            s.server_form.errors.add("addr", message);
+                            return;
+                        }
+                        let mut instance =
+                            frpc_ctl::model::ServerInstance::new(id, label, input.addr);
+                        instance.server_port = input.port;
+                        instance.transport_protocol = input.protocol;
+                        instance.transport_tls = tls;
+                        instance.user = input.user;
+                        instance.login_fail_exit = input.login_fail_exit;
+                        instance.admin_port = input.admin_port;
+                        instance.metrics_port = input.metrics_port;
+                        match rt.upsert_server(instance, input.token) {
+                            Ok(()) => {
+                                s.notice = Some("服务器已保存".to_string());
+                                s.close_server_form();
+                            }
+                            Err(e) => s.notice = Some(format!("保存失败：{e}")),
+                        }
+                    }
+                },
+            )),
+    );
+    form
 }
 
 // ---------- 隧道 ----------

@@ -54,6 +54,7 @@ pub struct ServerInput {
     pub login_fail_exit: bool,
     pub admin_port: u16,
     pub metrics_port: u16,
+    pub tls: bool,
 }
 
 /// 校验服务器表单。
@@ -153,6 +154,7 @@ pub fn validate_server(form: &ServerForm, editing: bool) -> Result<ServerInput, 
             login_fail_exit: form.login_fail_exit,
             admin_port,
             metrics_port,
+            tls: form.tls,
         })
     } else {
         Err(errors)

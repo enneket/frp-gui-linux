@@ -44,7 +44,8 @@ pub fn probe_login(binary: &Path, config_path: &Path, timeout_secs: u64) -> Resu
         .with_context(|| format!("启动 {} 进行探测", binary.display()))?;
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-    let mut outcome = ProbeOutcome::Timeout;
+    // 进程在超时前没有退出，说明登录成功并保持着连接。
+    let mut outcome = ProbeOutcome::StillRunning;
     while std::time::Instant::now() < deadline {
         match child.try_wait()? {
             Some(status) => {
