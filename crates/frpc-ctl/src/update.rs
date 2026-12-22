@@ -134,7 +134,7 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo> {
     }
     let gh: GhRelease = serde_json::from_str(&text).context("解析 GitHub Release 响应失败")?;
     let tag = gh.tag_name.trim().to_string();
-    let version = tag.trim_start_matches(|c| c == 'v' || c == 'V').to_string();
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
     if version.is_empty() {
         bail!("GitHub Release 缺少版本号");
     }

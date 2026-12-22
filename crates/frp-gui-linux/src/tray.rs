@@ -128,9 +128,9 @@ fn glyph_at(px: f32, py: f32) -> u8 {
     let d2 = dx * dx + dy * dy;
     if d2 <= LENS_DOT_R * LENS_DOT_R {
         2
-    } else if d2 <= LENS_OUTER_R * LENS_OUTER_R && d2 >= LENS_INNER_R * LENS_INNER_R {
-        1
-    } else if d2 > LENS_INNER_R * LENS_INNER_R && in_periscope_body(px, py) {
+    } else if (LENS_INNER_R * LENS_INNER_R..=LENS_OUTER_R * LENS_OUTER_R).contains(&d2)
+        || (d2 > LENS_INNER_R * LENS_INNER_R && in_periscope_body(px, py))
+    {
         1
     } else {
         0

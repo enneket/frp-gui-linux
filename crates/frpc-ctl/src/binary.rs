@@ -29,7 +29,7 @@ pub fn asset_name(version: &str) -> Result<String> {
 
 /// 校验和文件名。
 pub fn checksum_file_name() -> String {
-    format!("frp_sha256_checksums.txt")
+    "frp_sha256_checksums.txt".to_string()
 }
 
 /// 解析 `sha256sum` 风格的清单，返回 `文件名 -> 十六进制摘要`。

@@ -30,6 +30,7 @@ impl ProxyType {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         Some(match s {
             "tcp" => ProxyType::Tcp,
@@ -415,42 +416,6 @@ impl Default for AppConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn 默认配置与反序列化缺省值一致() {
-        let from_empty_json: AppConfig = serde_json::from_str("{}").unwrap();
-        assert_eq!(AppConfig::default(), from_empty_json);
-    }
-
-    #[test]
-    fn 损坏配置会备份并回落默认值() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app.json");
-        let corrupt = "{ not valid json";
-        std::fs::write(&path, corrupt).unwrap();
-
-        let cfg = load_app_config_from(&path);
-        assert_eq!(cfg, AppConfig::default());
-        assert!(!path.exists());
-
-        let backups: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|p| {
-                p.file_name()
-                    .map(|n| n.to_string_lossy().starts_with("app.json.corrupt-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), corrupt);
-    }
-}
-
 /// 读取应用配置；不存在时返回默认配置。
 ///
 /// 配置文件损坏时先改名备份（`app.json.corrupt-<时间戳>`）再回退默认值，
@@ -504,4 +469,40 @@ pub fn save_app_config(cfg: &AppConfig) -> anyhow::Result<()> {
     crate::paths::ensure_dir(path.parent().expect("config path has parent"))?;
     let text = serde_json::to_string_pretty(cfg)?;
     crate::config::write_atomic(&path, text.as_bytes(), 0o600)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 默认配置与反序列化缺省值一致() {
+        let from_empty_json: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(AppConfig::default(), from_empty_json);
+    }
+
+    #[test]
+    fn 损坏配置会备份并回落默认值() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.json");
+        let corrupt = "{ not valid json";
+        std::fs::write(&path, corrupt).unwrap();
+
+        let cfg = load_app_config_from(&path);
+        assert_eq!(cfg, AppConfig::default());
+        assert!(!path.exists());
+
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("app.json.corrupt-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), corrupt);
+    }
 }

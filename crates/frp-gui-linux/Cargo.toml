@@ -18,6 +18,3 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

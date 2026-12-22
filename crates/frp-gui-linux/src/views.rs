@@ -699,14 +699,12 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
 /// 截断过长的更新说明，避免弹窗被撑高。
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
-    let mut count = 0usize;
-    for ch in text.chars() {
+    for (count, ch) in text.chars().enumerate() {
         if count >= max_chars {
             out.push('…');
             break;
         }
         out.push(ch);
-        count += 1;
     }
     out
 }

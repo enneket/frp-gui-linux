@@ -37,9 +37,7 @@ fn main() {
     // 窗口/任务的桌面应用 id 对齐 .desktop 文件名，否则 GNOME 无法匹配图标和名称，会显示「未知」。
     rune::set_app_id("frp-gui-linux");
 
-    let mut spec = AppSpec::new(views::APP_TITLE, (1120.0, 700.0), app_state, |s, cx| {
-        views::view(s, cx)
-    });
+    let mut spec = AppSpec::new(views::APP_TITLE, (1120.0, 700.0), app_state, views::view);
     // 显式把 CJK 字体放进 sans/mono 字体栈：TextSystem 构建时异步回退尚未开启，
     // 这些名字会被同步载入，避免实时窗口首帧中文落到 .notdef 方块（无此字体的系统自动退回默认行为）。
     spec.families = (
