@@ -1133,7 +1133,7 @@ pub fn check_update_async(state: &mut AppState) {
     });
 }
 
-/// 后台下载并安装更新：下载 deb 后通过系统授权（pkexec）安装。
+/// 后台下载并安装更新：deb 走系统授权（pkexec）安装，AppImage 直接替换当前文件。
 pub fn install_update_async(state: &mut AppState) {
     let info = match &state.update {
         UpdatePhase::Available(info) => info.clone(),
@@ -1153,7 +1153,7 @@ pub fn install_update_async(state: &mut AppState) {
     state.update_rx = Some(rx);
     std::thread::spawn(move || {
         let dir = paths::data_dir().join("updates");
-        let deb = match update::download_deb(&info, &dir) {
+        let package = match update::download_package(&info, &dir) {
             Ok(path) => path,
             Err(e) => {
                 let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Failed {
@@ -1164,7 +1164,7 @@ pub fn install_update_async(state: &mut AppState) {
             }
         };
         let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Installing(info.clone())));
-        match update::install_deb(&deb) {
+        match update::install_package(&info, &package) {
             Ok(()) => {
                 let _ = tx.send(UpdateEvent::Phase(UpdatePhase::Installed(info)));
             }
@@ -1178,13 +1178,15 @@ pub fn install_update_async(state: &mut AppState) {
     });
 }
 
-/// 重启应用使新安装的版本生效（优先启动系统安装路径的新二进制）。
+/// 重启应用使新安装的版本生效（AppImage 重新启动当前文件，deb 优先启动系统安装路径）。
 pub fn restart_app() {
     if let Ok(mut rt) = runtime().lock() {
         rt.stop_blocking();
     }
     let installed = PathBuf::from("/usr/bin/frp-gui-linux");
-    let exe = if installed.is_file() {
+    let exe = if let Some(appimage) = update::running_as_appimage() {
+        appimage
+    } else if installed.is_file() {
         installed
     } else {
         std::env::current_exe().unwrap_or(installed)

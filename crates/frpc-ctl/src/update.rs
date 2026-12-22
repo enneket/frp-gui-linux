@@ -1,4 +1,4 @@
-//! 应用自身更新：查询 GitHub Release、下载 deb、调用系统包管理器安装。
+//! 应用自身更新：查询 GitHub Release、按运行方式下载 deb / AppImage 并安装。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,6 +11,29 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const REPO: &str = "enneket/frp-gui-linux";
 
+/// 当前运行方式对应的更新包类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackageKind {
+    Deb,
+    AppImage,
+}
+
+/// 如果当前以 AppImage 方式运行，返回 AppImage 文件路径（由 AppImage 运行时设置）。
+pub fn running_as_appimage() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// 当前运行方式对应的更新包类型。
+pub fn current_package_kind() -> PackageKind {
+    if running_as_appimage().is_some() {
+        PackageKind::AppImage
+    } else {
+        PackageKind::Deb
+    }
+}
+
 /// 新版本信息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
@@ -22,9 +45,11 @@ pub struct ReleaseInfo {
     pub notes: String,
     /// Release 页面地址。
     pub html_url: String,
-    /// 当前平台 deb 安装包的下载地址。
+    /// 当前运行方式对应的安装包类型。
+    pub kind: PackageKind,
+    /// 当前平台安装包的下载地址。
     pub asset_url: String,
-    /// 当前平台 deb 安装包文件名。
+    /// 当前平台安装包文件名。
     pub asset_name: String,
 }
 
@@ -91,6 +116,16 @@ pub fn deb_arch() -> Result<&'static str> {
     }
 }
 
+/// 当前 CPU 架构对应的 AppImage 架构名。
+pub fn appimage_arch() -> Result<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x86_64"),
+        "aarch64" => Ok("aarch64"),
+        "arm" => Ok("armhf"),
+        other => bail!("当前架构 {other} 暂不支持自动更新"),
+    }
+}
+
 fn pick_deb_asset<'a>(assets: &'a [GhAsset], version: &str, arch: &str) -> Option<&'a GhAsset> {
     let expected = format!("frp-gui-linux_{version}_{arch}.deb");
     if let Some(asset) = assets
@@ -103,6 +138,26 @@ fn pick_deb_asset<'a>(assets: &'a [GhAsset], version: &str, arch: &str) -> Optio
     assets.iter().find(|a| {
         !a.browser_download_url.is_empty()
             && a.name.starts_with("frp-gui-linux_")
+            && a.name.ends_with(&suffix)
+    })
+}
+
+fn pick_appimage_asset<'a>(
+    assets: &'a [GhAsset],
+    version: &str,
+    arch: &str,
+) -> Option<&'a GhAsset> {
+    let expected = format!("frp-gui-linux-{version}-{arch}.AppImage");
+    if let Some(asset) = assets
+        .iter()
+        .find(|a| !a.browser_download_url.is_empty() && a.name == expected)
+    {
+        return Some(asset);
+    }
+    let suffix = format!("-{arch}.AppImage");
+    assets.iter().find(|a| {
+        !a.browser_download_url.is_empty()
+            && a.name.starts_with("frp-gui-linux")
             && a.name.ends_with(&suffix)
     })
 }
@@ -138,14 +193,27 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo> {
     if version.is_empty() {
         bail!("GitHub Release 缺少版本号");
     }
-    let arch = deb_arch()?;
-    let asset = pick_deb_asset(&gh.assets, &version, arch)
-        .ok_or_else(|| anyhow!("最新版本 v{version} 未提供适合当前架构（{arch}）的 deb 安装包"))?;
+    let kind = current_package_kind();
+    let asset = match kind {
+        PackageKind::Deb => {
+            let arch = deb_arch()?;
+            pick_deb_asset(&gh.assets, &version, arch).ok_or_else(|| {
+                anyhow!("最新版本 v{version} 未提供适合当前架构（{arch}）的 deb 安装包")
+            })?
+        }
+        PackageKind::AppImage => {
+            let arch = appimage_arch()?;
+            pick_appimage_asset(&gh.assets, &version, arch).ok_or_else(|| {
+                anyhow!("最新版本 v{version} 未提供适合当前架构（{arch}）的 AppImage")
+            })?
+        }
+    };
     Ok(ReleaseInfo {
         version,
         tag,
         notes: gh.body,
         html_url: gh.html_url,
+        kind,
         asset_url: asset.browser_download_url.clone(),
         asset_name: asset.name.clone(),
     })
@@ -173,28 +241,44 @@ fn is_deb_file(path: &Path) -> bool {
     f.read_exact(&mut magic).is_ok() && &magic == b"!<arch>\n"
 }
 
-/// 下载更新 deb 到 `dir`，返回本地路径。已下载且文件有效时直接复用。
-pub fn download_deb(info: &ReleaseInfo, dir: &Path) -> Result<PathBuf> {
+fn is_elf_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF"
+}
+
+/// 下载更新安装包到 `dir`，返回本地路径。已下载且文件有效时直接复用。
+pub fn download_package(info: &ReleaseInfo, dir: &Path) -> Result<PathBuf> {
     if info.asset_url.is_empty() {
         bail!("更新包下载地址为空");
     }
+    let (ext, is_valid): (&str, fn(&Path) -> bool) = match info.kind {
+        PackageKind::Deb => (".deb", is_deb_file),
+        PackageKind::AppImage => (".AppImage", is_elf_file),
+    };
     let file_name = Path::new(&info.asset_name)
         .file_name()
         .and_then(|s| s.to_str())
-        .filter(|s| s.ends_with(".deb"))
+        .filter(|s| s.ends_with(ext))
         .ok_or_else(|| anyhow!("更新包文件名非法：{}", info.asset_name))?
         .to_string();
     std::fs::create_dir_all(dir).with_context(|| format!("创建更新目录 {} 失败", dir.display()))?;
     let dest = dir.join(&file_name);
-    if is_deb_file(&dest) {
+    if is_valid(&dest) {
         return Ok(dest);
     }
     let _ = std::fs::remove_file(&dest);
     crate::binary::download_to(&info.asset_url, &dest)
         .with_context(|| format!("下载 {}", file_name))?;
-    if !is_deb_file(&dest) {
+    if !is_valid(&dest) {
         let _ = std::fs::remove_file(&dest);
-        bail!("下载的文件不是有效的 deb 安装包");
+        match info.kind {
+            PackageKind::Deb => bail!("下载的文件不是有效的 deb 安装包"),
+            PackageKind::AppImage => bail!("下载的文件不是有效的 AppImage"),
+        }
     }
     Ok(dest)
 }
@@ -303,6 +387,54 @@ pub fn install_deb(deb: &Path) -> Result<()> {
     );
 }
 
+/// 按运行方式安装更新包：deb 走系统包管理器，AppImage 替换当前 AppImage 文件。
+pub fn install_package(info: &ReleaseInfo, package: &Path) -> Result<()> {
+    match info.kind {
+        PackageKind::Deb => install_deb(package),
+        PackageKind::AppImage => install_appimage(package),
+    }
+}
+
+/// 用下载好的 AppImage 替换当前正在运行的 AppImage 文件。
+pub fn install_appimage(appimage: &Path) -> Result<()> {
+    let target = running_as_appimage().ok_or_else(|| anyhow!("未检测到当前 AppImage 路径"))?;
+    replace_appimage(appimage, &target)
+}
+
+/// 把 `package` 原子替换到 `target`：先复制到同目录临时文件再 rename，
+/// 避免写一半把原文件弄坏；目标在用户目录下，不需要管理员权限。
+fn replace_appimage(package: &Path, target: &Path) -> Result<()> {
+    let package = package
+        .canonicalize()
+        .with_context(|| format!("找不到安装包 {}", package.display()))?;
+    if !is_elf_file(&package) {
+        bail!("{} 不是有效的 AppImage 文件", package.display());
+    }
+    let target = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.to_path_buf());
+    let parent = target
+        .parent()
+        .ok_or_else(|| anyhow!("AppImage 路径非法：{}", target.display()))?;
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("AppImage 路径非法：{}", target.display()))?;
+    let tmp = parent.join(format!(".{file_name}.new-{}", std::process::id()));
+    std::fs::copy(&package, &tmp).with_context(|| format!("写入 {}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("设置权限 {}", tmp.display()))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("替换 AppImage {} 失败", target.display()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +469,46 @@ mod tests {
         let picked = pick_deb_asset(&assets, "0.2.0", "amd64").unwrap();
         assert_eq!(picked.name, "frp-gui-linux_0.2.0_amd64.deb");
         assert!(pick_deb_asset(&assets, "0.2.0", "riscv64").is_none());
+    }
+
+    #[test]
+    fn 选择当前架构的_appimage_资产() {
+        let assets = vec![
+            GhAsset {
+                name: "frp-gui-linux-0.2.0-aarch64.AppImage".into(),
+                browser_download_url: "https://example.com/aarch64.AppImage".into(),
+            },
+            GhAsset {
+                name: "frp-gui-linux-0.2.0-x86_64.AppImage".into(),
+                browser_download_url: "https://example.com/x86_64.AppImage".into(),
+            },
+        ];
+        let picked = pick_appimage_asset(&assets, "0.2.0", "x86_64").unwrap();
+        assert_eq!(picked.name, "frp-gui-linux-0.2.0-x86_64.AppImage");
+        assert!(pick_appimage_asset(&assets, "0.2.0", "riscv64").is_none());
+    }
+
+    #[test]
+    fn 替换_appimage_会原子覆盖目标文件() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("new.AppImage");
+        let target = dir.path().join("app.AppImage");
+        std::fs::write(&package, b"\x7fELF-new").unwrap();
+        std::fs::write(&target, b"\x7fELF-old").unwrap();
+
+        replace_appimage(&package, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"\x7fELF-new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".new-"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

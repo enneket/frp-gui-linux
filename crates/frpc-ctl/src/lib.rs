@@ -10,7 +10,7 @@
 //! * [`admin`]：frpc admin API 客户端（status / reload / stop）
 //! * [`store`]：frpc store 源客户端（动态增删隧道，免重启）
 //! * [`verify`]：调 `frpc verify` 做配置预校验
-//! * [`update`]：应用自身更新（查询 GitHub Release、下载 deb、安装）
+//! * [`update`]：应用自身更新（查询 GitHub Release、按运行方式下载 deb / AppImage、安装）
 //! * [`paths`]：各平台数据目录
 
 pub mod admin;

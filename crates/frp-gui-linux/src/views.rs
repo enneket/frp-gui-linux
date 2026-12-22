@@ -527,117 +527,125 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
         return Vec::new();
     }
     let current = frpc_ctl::update::CURRENT_VERSION;
-    let (title, message, notes, actions): (String, String, Option<String>, Vec<El>) =
-        match &s.update {
-            UpdatePhase::Available(info) => (
-                format!("发现新版本 v{}", info.version),
-                format!("当前版本 v{current}，新版本 v{} 已发布。", info.version),
-                Some(if info.notes.trim().is_empty() {
-                    "该版本未提供更新说明。".to_string()
-                } else {
-                    truncate_chars(info.notes.trim(), 400)
-                }),
-                vec![
-                    button(
-                        p,
-                        Tone::Secondary,
-                        32.0,
-                        "btn-update-later",
-                        "稍后",
-                        None,
-                        |s: &mut AppState| s.show_update = false,
-                    ),
-                    button(
-                        p,
-                        Tone::Primary,
-                        32.0,
-                        "btn-update-install",
-                        "立即更新",
-                        None,
-                        install_update_async,
-                    ),
-                ],
-            ),
-            UpdatePhase::Downloading(info) => (
-                format!("正在下载 v{}", info.version),
-                "正在下载更新安装包，请稍候…".to_string(),
-                None,
-                vec![button(
+    let (title, message, notes, actions): (String, String, Option<String>, Vec<El>) = match &s
+        .update
+    {
+        UpdatePhase::Available(info) => (
+            format!("发现新版本 v{}", info.version),
+            format!("当前版本 v{current}，新版本 v{} 已发布。", info.version),
+            Some(if info.notes.trim().is_empty() {
+                "该版本未提供更新说明。".to_string()
+            } else {
+                truncate_chars(info.notes.trim(), 400)
+            }),
+            vec![
+                button(
                     p,
                     Tone::Secondary,
                     32.0,
-                    "btn-update-hide",
-                    "隐藏",
+                    "btn-update-later",
+                    "稍后",
                     None,
                     |s: &mut AppState| s.show_update = false,
-                )],
-            ),
-            UpdatePhase::Installing(info) => (
-                format!("正在安装 v{}", info.version),
-                "请在系统弹出的授权窗口中确认管理员权限，安装完成后重启应用生效。".to_string(),
+                ),
+                button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-update-install",
+                    "立即更新",
+                    None,
+                    install_update_async,
+                ),
+            ],
+        ),
+        UpdatePhase::Downloading(info) => (
+            format!("正在下载 v{}", info.version),
+            "正在下载更新安装包，请稍候…".to_string(),
+            None,
+            vec![button(
+                p,
+                Tone::Secondary,
+                32.0,
+                "btn-update-hide",
+                "隐藏",
                 None,
-                vec![button(
+                |s: &mut AppState| s.show_update = false,
+            )],
+        ),
+        UpdatePhase::Installing(info) => (
+            format!("正在安装 v{}", info.version),
+            match info.kind {
+                frpc_ctl::update::PackageKind::Deb => {
+                    "请在系统弹出的授权窗口中确认管理员权限，安装完成后重启应用生效。".to_string()
+                }
+                frpc_ctl::update::PackageKind::AppImage => {
+                    "正在替换当前 AppImage 文件，完成后重启应用生效。".to_string()
+                }
+            },
+            None,
+            vec![button(
+                p,
+                Tone::Secondary,
+                32.0,
+                "btn-update-hide",
+                "隐藏",
+                None,
+                |s: &mut AppState| s.show_update = false,
+            )],
+        ),
+        UpdatePhase::Installed(info) => (
+            format!("更新完成 v{}", info.version),
+            "新版本已安装，重启应用后生效。".to_string(),
+            None,
+            vec![
+                button(
                     p,
                     Tone::Secondary,
                     32.0,
-                    "btn-update-hide",
-                    "隐藏",
+                    "btn-update-later",
+                    "稍后",
                     None,
                     |s: &mut AppState| s.show_update = false,
-                )],
-            ),
-            UpdatePhase::Installed(info) => (
-                format!("更新完成 v{}", info.version),
-                "新版本已安装，重启应用后生效。".to_string(),
-                None,
-                vec![
-                    button(
-                        p,
-                        Tone::Secondary,
-                        32.0,
-                        "btn-update-later",
-                        "稍后",
-                        None,
-                        |s: &mut AppState| s.show_update = false,
-                    ),
-                    button(
-                        p,
-                        Tone::Primary,
-                        32.0,
-                        "btn-update-restart",
-                        "重启应用",
-                        None,
-                        |_| restart_app(),
-                    ),
-                ],
-            ),
-            UpdatePhase::Failed { message, .. } => (
-                "更新失败".to_string(),
-                message.clone(),
-                None,
-                vec![
-                    button(
-                        p,
-                        Tone::Secondary,
-                        32.0,
-                        "btn-update-close",
-                        "关闭",
-                        None,
-                        |s: &mut AppState| s.show_update = false,
-                    ),
-                    button(
-                        p,
-                        Tone::Primary,
-                        32.0,
-                        "btn-update-retry",
-                        "重试",
-                        None,
-                        install_update_async,
-                    ),
-                ],
-            ),
-            UpdatePhase::Idle | UpdatePhase::Checking | UpdatePhase::UpToDate => return Vec::new(),
-        };
+                ),
+                button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-update-restart",
+                    "重启应用",
+                    None,
+                    |_| restart_app(),
+                ),
+            ],
+        ),
+        UpdatePhase::Failed { message, .. } => (
+            "更新失败".to_string(),
+            message.clone(),
+            None,
+            vec![
+                button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-update-close",
+                    "关闭",
+                    None,
+                    |s: &mut AppState| s.show_update = false,
+                ),
+                button(
+                    p,
+                    Tone::Primary,
+                    32.0,
+                    "btn-update-retry",
+                    "重试",
+                    None,
+                    install_update_async,
+                ),
+            ],
+        ),
+        UpdatePhase::Idle | UpdatePhase::Checking | UpdatePhase::UpToDate => return Vec::new(),
+    };
 
     let mut panel = card(p)
         .key("update-dialog")
