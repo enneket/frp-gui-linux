@@ -225,6 +225,16 @@ pub enum ServerProbe {
     Failed(String),
 }
 
+/// 配置预览弹窗状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigPreview {
+    pub server_id: String,
+    pub server_name: String,
+    pub text: String,
+    /// 校验或导出结果提示：(是否成功, 文案)。
+    pub feedback: Option<(bool, String)>,
+}
+
 /// 启动请求的处理结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartOutcome {
@@ -248,6 +258,8 @@ pub struct AppState {
     pub tunnel_form: TunnelForm,
     /// 服务器表单的连接测试状态。
     pub server_probe: ServerProbe,
+    /// 配置预览弹窗；为 None 时不展示。
+    pub config_preview: Option<ConfigPreview>,
     pub show_server_form: bool,
     pub show_tunnel_form: bool,
     /// 正在编辑的服务器 id；为空表示表单用于新增。
@@ -300,6 +312,7 @@ impl Default for AppState {
             server_form: ServerForm::default(),
             tunnel_form: TunnelForm::default(),
             server_probe: ServerProbe::Idle,
+            config_preview: None,
             show_server_form: false,
             show_tunnel_form: false,
             editing_server: None,
@@ -604,6 +617,19 @@ impl Runtime {
         });
     }
 
+    /// 生成某台服务器当前会写入的 frpc.toml 文本。
+    pub fn render_server_config(&self, instance: &ServerInstance) -> String {
+        let token = self.token_for(&instance.id);
+        let store_path = paths::server_store_path(&instance.id);
+        config::render(&FrpcConfig {
+            server: instance,
+            token: token.as_deref(),
+            admin_password: &self.admin_password,
+            store_path: &store_path,
+            static_proxies: &[],
+        })
+    }
+
     /// 启动指定服务器的 frpc。
     pub fn start(&mut self, server_id: &str) -> Result<StartOutcome> {
         let instance = self
@@ -629,20 +655,13 @@ impl Runtime {
             self.begin_binary_download(server_id);
             return Ok(StartOutcome::Downloading);
         };
-        let token = self.token_for(server_id);
 
         let dir = paths::server_dir(server_id);
         std::fs::create_dir_all(&dir)?;
         let cfg_path = paths::server_config_path(server_id);
         let store_path = paths::server_store_path(server_id);
 
-        let text = config::render(&FrpcConfig {
-            server: &instance,
-            token: token.as_deref(),
-            admin_password: &self.admin_password,
-            store_path: &store_path,
-            static_proxies: &[],
-        });
+        let text = self.render_server_config(&instance);
         config::write_atomic(&cfg_path, text.as_bytes(), 0o600)?;
 
         // frpc 启动时按 store.json 加载隧道（frpc.toml 不写静态代理），
@@ -1056,6 +1075,109 @@ fn run_server_probe(
     };
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+/// 打开某台服务器的配置预览弹窗。
+pub fn open_config_preview(s: &mut AppState, server_id: &str) {
+    let (instance, local_text, admin) = {
+        let rt = runtime().lock().expect("runtime lock");
+        let Some(instance) = rt.app.servers.iter().find(|x| x.id == server_id).cloned() else {
+            s.notice = Some("找不到要预览的服务器".to_string());
+            return;
+        };
+        let local = rt.render_server_config(&instance);
+        let admin = if rt.active_server.as_deref() == Some(server_id) {
+            rt.admin.clone()
+        } else {
+            None
+        };
+        (instance, local, admin)
+    };
+    // 运行中的服务器优先读取 admin API 的当前生效配置，失败时回退本地生成。
+    let text = admin
+        .and_then(|a| a.get_config().ok())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(local_text);
+    s.config_preview = Some(ConfigPreview {
+        server_id: instance.id,
+        server_name: instance.name,
+        text,
+        feedback: None,
+    });
+}
+
+/// 用 frpc verify 校验预览中的配置。
+pub fn verify_preview_config(s: &mut AppState) {
+    let Some(text) = s.config_preview.as_ref().map(|p| p.text.clone()) else {
+        return;
+    };
+    let binary = runtime().lock().ok().and_then(|rt| rt.available_binary());
+    let Some(binary) = binary else {
+        if let Some(p) = s.config_preview.as_mut() {
+            p.feedback = Some((
+                false,
+                "未找到 frpc 二进制，无法校验配置（启动一次会自动下载）".to_string(),
+            ));
+        }
+        return;
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("frp-gui-verify-{}-{nanos}", std::process::id()));
+    let result = (|| -> Result<()> {
+        std::fs::create_dir_all(&dir).with_context(|| format!("创建临时目录 {}", dir.display()))?;
+        let cfg_path = dir.join("frpc.toml");
+        config::write_atomic(&cfg_path, text.as_bytes(), 0o600)?;
+        frpc_ctl::verify::verify_config(&binary, &cfg_path)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Some(p) = s.config_preview.as_mut() {
+        p.feedback = Some(match result {
+            Ok(()) => (true, "配置校验通过".to_string()),
+            Err(e) => (false, format!("{e:#}")),
+        });
+    }
+}
+
+/// 把预览中的配置导出到 `~/.config/frp-gui-linux/exports/`。
+pub fn export_preview_config(s: &mut AppState) {
+    let Some((server_id, server_name, text)) = s
+        .config_preview
+        .as_ref()
+        .map(|p| (p.server_id.clone(), p.server_name.clone(), p.text.clone()))
+    else {
+        return;
+    };
+    let safe: String = server_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if safe.trim_matches('_').is_empty() {
+        server_id
+    } else {
+        safe
+    };
+    let dir = paths::config_dir().join("exports");
+    let path = dir.join(format!("{stem}-frpc.toml"));
+    let result = (|| -> Result<std::path::PathBuf> {
+        paths::ensure_dir(&dir)?;
+        config::write_atomic(&path, text.as_bytes(), 0o600)?;
+        Ok(path)
+    })();
+    if let Some(p) = s.config_preview.as_mut() {
+        p.feedback = Some(match result {
+            Ok(path) => (true, format!("已导出配置：{}", path.display())),
+            Err(e) => (false, format!("导出失败：{e:#}")),
+        });
+    }
 }
 
 /// 无头截图用的演示状态（不碰磁盘配置，只喂给渲染层）。

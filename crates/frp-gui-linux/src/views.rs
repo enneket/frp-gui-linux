@@ -799,6 +799,136 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
     ]
 }
 
+/// 配置预览弹窗：展示生成的 frpc.toml，并提供校验与导出入口。
+fn config_overlay(s: &AppState, p: Paint) -> Vec<El> {
+    let Some(preview) = s.config_preview.as_ref() else {
+        return Vec::new();
+    };
+    let mut panel = card(p)
+        .key("config-preview-dialog")
+        .role("dialog")
+        .label("配置预览")
+        .w(760.0)
+        .padding(20.0)
+        .gap(14.0)
+        .modal(true, |s: &mut AppState| s.config_preview = None)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(format!("配置预览 · {}", preview.server_name))
+                        .font(TITLE)
+                        .color(p.t.text)
+                        .grow(1.0),
+                )
+                .child(
+                    text(preview.server_id.clone())
+                        .font(CAPTION)
+                        .color(p.t.text_secondary),
+                ),
+        );
+    if let Some((ok, message)) = &preview.feedback {
+        let color = if *ok { p.success } else { p.danger };
+        panel = panel.child(
+            row()
+                .key("config-feedback")
+                .w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .gap(9.0)
+                .center_y()
+                .fill(color.alpha(0.12))
+                .border(p.hair, color.alpha(0.28))
+                .child(dot(p, color, 7.0))
+                .child(
+                    text(message.clone())
+                        .font(CAPTION_MED)
+                        .color(p.t.text)
+                        .grow(1.0)
+                        .wrap()
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    panel = panel.child(
+        col()
+            .key("config-preview-text")
+            .w_full()
+            .max_h(320.0)
+            .radius(10.0)
+            .fill(p.t.control_track)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                col().w_full().padding(12.0).child(
+                    text(preview.text.clone())
+                        .font(MONO)
+                        .color(p.t.text)
+                        .w_full()
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
+            ),
+    );
+    panel = panel.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(button(
+                p,
+                Tone::Secondary,
+                32.0,
+                "btn-verify-config",
+                "校验配置",
+                None,
+                crate::state::verify_preview_config,
+            ))
+            .child(button(
+                p,
+                Tone::Secondary,
+                32.0,
+                "btn-export-config",
+                "导出配置",
+                None,
+                crate::state::export_preview_config,
+            ))
+            .child(el().grow(1.0))
+            .child(button(
+                p,
+                Tone::Ghost,
+                32.0,
+                "btn-close-config",
+                "关闭",
+                None,
+                |s: &mut AppState| s.config_preview = None,
+            )),
+    );
+
+    vec![
+        el().key("config-preview-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(if p.dark {
+                Color::BLACK.alpha(0.55)
+            } else {
+                Color::BLACK.alpha(0.32)
+            })
+            .a11y_hidden(),
+        col()
+            .key("config-preview-layer")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .center()
+            .child(panel),
+    ]
+}
+
 /// 更新包下载进度：大小/百分比文字 + 圆角进度条；总大小未知时显示循环滑动条。
 fn download_progress(p: Paint, progress: DownloadProgress) -> El {
     let downloaded = progress.downloaded;
@@ -917,6 +1047,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     let mut overlays = confirm_delete_overlay(s, p);
     overlays.extend(update_overlay(s, p));
+    overlays.extend(config_overlay(s, p));
     rune_kit::root(base, overlays)
 }
 
@@ -1149,29 +1280,47 @@ fn main_panel(s: &AppState, p: Paint) -> El {
     };
 
     let actions: Vec<El> = match s.tab {
-        Tab::Servers => vec![button(
-            p,
-            Tone::Primary,
-            32.0,
-            "btn-toggle-server-form",
-            if s.show_server_form {
-                "收起表单"
-            } else {
-                "添加服务器"
-            },
-            if s.show_server_form {
-                None
-            } else {
-                Some(&ICON_PLUS)
-            },
-            |s: &mut AppState| {
+        Tab::Servers => {
+            let mut actions = Vec::new();
+            if let Some(view) = s.current() {
+                let id = view.instance.id.clone();
+                actions.push(button(
+                    p,
+                    Tone::Secondary,
+                    32.0,
+                    "btn-config-preview",
+                    "查看配置",
+                    None,
+                    move |s: &mut AppState| {
+                        crate::state::open_config_preview(s, &id);
+                    },
+                ));
+            }
+            actions.push(button(
+                p,
+                Tone::Primary,
+                32.0,
+                "btn-toggle-server-form",
                 if s.show_server_form {
-                    s.close_server_form();
+                    "收起表单"
                 } else {
-                    s.open_new_server_form();
-                }
-            },
-        )],
+                    "添加服务器"
+                },
+                if s.show_server_form {
+                    None
+                } else {
+                    Some(&ICON_PLUS)
+                },
+                |s: &mut AppState| {
+                    if s.show_server_form {
+                        s.close_server_form();
+                    } else {
+                        s.open_new_server_form();
+                    }
+                },
+            ));
+            actions
+        }
         Tab::Tunnels if s.current().is_some() => vec![button(
             p,
             Tone::Primary,
