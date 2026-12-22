@@ -357,7 +357,21 @@ impl AppState {
 
     /// 打开空白的新增服务器表单。
     pub fn open_new_server_form(&mut self) {
-        self.server_form = ServerForm::default();
+        let mut form = ServerForm::default();
+        let taken: Vec<u16> = runtime()
+            .lock()
+            .map(|rt| {
+                rt.app
+                    .servers
+                    .iter()
+                    .flat_map(|s| [s.admin_port, s.metrics_port])
+                    .filter(|p| *p != 0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let admin_port = pick_admin_port(7400, &taken);
+        form.admin_port = TextEdit::new(admin_port.to_string());
+        self.server_form = form;
         self.editing_server = None;
         self.server_probe = ServerProbe::Idle;
         self.show_server_form = true;
@@ -632,7 +646,7 @@ impl Runtime {
 
     /// 启动指定服务器的 frpc。
     pub fn start(&mut self, server_id: &str) -> Result<StartOutcome> {
-        let instance = self
+        let mut instance = self
             .app
             .servers
             .iter()
@@ -661,6 +675,38 @@ impl Runtime {
         let cfg_path = paths::server_config_path(server_id);
         let store_path = paths::server_store_path(server_id);
 
+        // 先清掉上次可能残留的 frpc（GUI 被强杀时会留下孤儿，占着 admin 端口）。
+        if let Err(e) = frpc_ctl::process::kill_stale(&cfg_path) {
+            tracing::warn!("清理残留 frpc 失败：{e}");
+        }
+
+        // admin 端口被占用或与其他服务器冲突时自动顺延，避免启动失败。
+        let taken: Vec<u16> = self
+            .app
+            .servers
+            .iter()
+            .filter(|s| s.id != server_id)
+            .flat_map(|s| [s.admin_port, s.metrics_port])
+            .filter(|p| *p != 0)
+            .collect();
+        if !frpc_ctl::admin::is_port_free(instance.admin_port)
+            || taken.contains(&instance.admin_port)
+        {
+            let next = pick_admin_port(instance.admin_port, &taken);
+            if next != instance.admin_port {
+                tracing::info!(
+                    "admin 端口 {} 已被占用，自动改用 {}",
+                    instance.admin_port,
+                    next
+                );
+                instance.admin_port = next;
+                if let Some(slot) = self.app.servers.iter_mut().find(|s| s.id == server_id) {
+                    slot.admin_port = next;
+                }
+                let _ = frpc_ctl::model::save_app_config(&self.app);
+            }
+        }
+
         let text = self.render_server_config(&instance);
         config::write_atomic(&cfg_path, text.as_bytes(), 0o600)?;
 
@@ -671,11 +717,6 @@ impl Runtime {
         let buffer = Arc::new(Mutex::new(LogBuffer::new(5000)));
         let hub = LogHub::new();
         let rx = hub.subscribe();
-
-        // 先清掉上次可能残留的 frpc（GUI 被强杀时会留下孤儿，占着 admin 端口）。
-        if let Err(e) = frpc_ctl::process::kill_stale(&cfg_path) {
-            tracing::warn!("清理残留 frpc 失败：{e}");
-        }
 
         // 日志按天归档（同一天多次启动追加到同一份文件）；同时按保留天数清理过期归档。
         let log_dir = paths::logs_dir(server_id);
@@ -952,6 +993,24 @@ static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 /// 取得全局运行时。
 pub fn runtime() -> &'static Mutex<Runtime> {
     RUNTIME.get_or_init(|| Mutex::new(Runtime::new()))
+}
+
+/// 为服务器挑选一个可用的 admin 端口：避开已配置端口与正在监听的端口，从 `preferred` 起顺延。
+pub fn pick_admin_port(preferred: u16, taken: &[u16]) -> u16 {
+    let mut start = preferred.max(1);
+    for _ in 0..50 {
+        let Some(found) = frpc_ctl::admin::find_free_port(start, 50) else {
+            break;
+        };
+        if !taken.contains(&found) {
+            return found;
+        }
+        match found.checked_add(1) {
+            Some(next) => start = next,
+            None => break,
+        }
+    }
+    preferred
 }
 
 /// 保存的窗口句柄：托盘与窗口行为（最小化到托盘）需要。
@@ -1843,4 +1902,17 @@ pub fn sync_state(state: &mut AppState) -> bool {
     crate::tray::refresh(running);
 
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 自动避让已配置的_admin_端口() {
+        let taken = vec![7400, 7401, 7402];
+        let port = pick_admin_port(7400, &taken);
+        assert!(!taken.contains(&port));
+        assert!(port >= 7403);
+    }
 }

@@ -2237,6 +2237,38 @@ fn server_form(s: &AppState, p: Paint) -> El {
                     };
                     let tls = input.tls;
                     let mut rt = crate::state::runtime().lock().expect("runtime lock");
+                    let mut taken: Vec<u16> = rt
+                        .app
+                        .servers
+                        .iter()
+                        .filter(|x| Some(&x.id) != editing_id.as_ref())
+                        .flat_map(|x| [x.admin_port, x.metrics_port])
+                        .filter(|p| *p != 0)
+                        .collect();
+                    if input.metrics_port != 0 {
+                        taken.push(input.metrics_port);
+                    }
+                    let original_admin_port = editing_id.as_ref().and_then(|id| {
+                        rt.app
+                            .servers
+                            .iter()
+                            .find(|x| &x.id == id)
+                            .map(|x| x.admin_port)
+                    });
+                    let keep_own_port = original_admin_port == Some(input.admin_port)
+                        && editing_id.as_deref() == rt.active_server.as_deref();
+                    let admin_port = if taken.contains(&input.admin_port)
+                        || (!keep_own_port && !frpc_ctl::admin::is_port_free(input.admin_port))
+                    {
+                        crate::state::pick_admin_port(input.admin_port, &taken)
+                    } else {
+                        input.admin_port
+                    };
+                    let port_suffix = if admin_port != input.admin_port {
+                        format!("，admin 端口已自动调整为 {admin_port}")
+                    } else {
+                        String::new()
+                    };
                     if let Some(edit_id) = editing_id {
                         // 编辑时沿用原 id 与隧道列表；仅原地更新连接字段。
                         let Some(mut instance) =
@@ -2252,7 +2284,7 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         instance.transport_tls = tls;
                         instance.user = input.user;
                         instance.login_fail_exit = input.login_fail_exit;
-                        instance.admin_port = input.admin_port;
+                        instance.admin_port = admin_port;
                         instance.metrics_port = input.metrics_port;
                         let was_active = rt.active_server.as_deref() == Some(edit_id.as_str());
                         match rt.upsert_server(instance, input.token) {
@@ -2261,23 +2293,28 @@ fn server_form(s: &AppState, p: Paint) -> El {
                                     rt.stop();
                                     match rt.start(&edit_id) {
                                         Ok(crate::state::StartOutcome::Started) => {
-                                            s.notice = Some("服务器已保存，frpc 已重启".to_string())
+                                            s.notice = Some(format!(
+                                                "服务器已保存，frpc 已重启{port_suffix}"
+                                            ))
                                         }
                                         Ok(crate::state::StartOutcome::Downloading) => {
-                                            s.notice =
-                                                Some("服务器已保存，正在后台下载 frpc…".to_string())
+                                            s.notice = Some(format!(
+                                                "服务器已保存，正在后台下载 frpc{port_suffix}…"
+                                            ))
                                         }
                                         Ok(crate::state::StartOutcome::Queued) => {
-                                            s.notice =
-                                                Some("服务器已保存，frpc 正在重启".to_string())
+                                            s.notice = Some(format!(
+                                                "服务器已保存，frpc 正在重启{port_suffix}"
+                                            ))
                                         }
                                         Err(e) => {
-                                            s.notice =
-                                                Some(format!("服务器已保存，但重启失败：{e}"))
+                                            s.notice = Some(format!(
+                                                "服务器已保存，但重启失败：{e}{port_suffix}"
+                                            ))
                                         }
                                     }
                                 } else {
-                                    s.notice = Some("服务器已保存".to_string());
+                                    s.notice = Some(format!("服务器已保存{port_suffix}"));
                                 }
                                 s.close_server_form();
                             }
@@ -2300,11 +2337,11 @@ fn server_form(s: &AppState, p: Paint) -> El {
                         instance.transport_tls = tls;
                         instance.user = input.user;
                         instance.login_fail_exit = input.login_fail_exit;
-                        instance.admin_port = input.admin_port;
+                        instance.admin_port = admin_port;
                         instance.metrics_port = input.metrics_port;
                         match rt.upsert_server(instance, input.token) {
                             Ok(()) => {
-                                s.notice = Some("服务器已保存".to_string());
+                                s.notice = Some(format!("服务器已保存{port_suffix}"));
                                 s.close_server_form();
                             }
                             Err(e) => s.notice = Some(format!("保存失败：{e}")),
