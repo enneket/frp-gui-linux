@@ -41,6 +41,19 @@ jobs:
           test -f "$DEB"
           ls -lh "$DEB"
 
+      - name: 打包 AppImage
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          export VERSION
+          echo "AppImage 版本：${VERSION}"
+          ./scripts/package-appimage.sh
+          APPIMAGE="target/appimage/frp-gui-linux-${VERSION}-x86_64.AppImage"
+          test -f "$APPIMAGE"
+          ls -lh "$APPIMAGE"
+
       - name: 生成 changelog
         env:
           TAG: ${{ github.ref_name }}
@@ -108,5 +121,7 @@ jobs:
         with:
           name: ${{ github.ref_name }}
           body_path: release-notes.md
-          files: target/deb/frp-gui-linux_*.deb
+          files: |
+            target/deb/frp-gui-linux_*.deb
+            target/appimage/frp-gui-linux-*.AppImage
           fail_on_unmatched_files: true
