@@ -408,12 +408,23 @@ impl Default for AppConfig {
             servers: Vec::new(),
             selected_server: None,
             last_running_server: None,
-            auto_reconnect: false,
-            start_on_login: false,
-            minimize_to_tray: false,
-            close_to_tray: false,
+            auto_reconnect: true,
+            start_on_login: true,
+            minimize_to_tray: true,
+            close_to_tray: true,
             log_retention_days: default_log_retention_days(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 默认配置与反序列化缺省值一致() {
+        let from_empty_json: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(AppConfig::default(), from_empty_json);
     }
 }
 

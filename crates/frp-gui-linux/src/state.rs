@@ -179,6 +179,8 @@ pub struct AppState {
     pub selected: Option<String>,
     /// 是否已安装开机自启单元。
     pub autostart: bool,
+    /// frpc 异常退出后是否自动重启。
+    pub auto_reconnect: bool,
     /// 无头截图的演示状态：置位后不再被运行时同步覆盖。
     pub demo: bool,
     /// 日志页当前展示「本次日志」还是「归档日志」。
@@ -218,6 +220,7 @@ impl Default for AppState {
             pending_delete: None,
             selected: None,
             autostart: autostart_enabled(),
+            auto_reconnect: true,
             demo: false,
             log_view: LogView::Current,
             history_files: Vec::new(),
@@ -1248,6 +1251,12 @@ pub fn sync_state(state: &mut AppState) -> bool {
     let autostart = autostart_enabled();
     if state.autostart != autostart {
         state.autostart = autostart;
+        changed = true;
+    }
+
+    // 自动重连开关（可能在偏好设置里被修改）
+    if state.auto_reconnect != rt.app.auto_reconnect {
+        state.auto_reconnect = rt.app.auto_reconnect;
         changed = true;
     }
 

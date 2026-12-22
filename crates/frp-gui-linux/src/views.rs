@@ -1233,6 +1233,34 @@ fn overview(s: &AppState, p: Paint) -> El {
         }
     }
 
+    // 偏好：自动重连
+    let auto_reconnect = switch_row(
+        p,
+        "btn-auto-reconnect",
+        "崩溃自动重连",
+        "frpc 异常退出后按 1s → 30s 指数退避自动重启",
+        s.auto_reconnect,
+        |s: &mut AppState| {
+            let target = !s.auto_reconnect;
+            let mut rt = crate::state::runtime().lock().expect("runtime lock");
+            rt.app.auto_reconnect = target;
+            if !target {
+                rt.restart_at = None;
+                rt.backoff_secs = 1;
+            }
+            match frpc_ctl::model::save_app_config(&rt.app) {
+                Ok(()) => {
+                    s.auto_reconnect = target;
+                    s.notice = None;
+                }
+                Err(e) => {
+                    rt.app.auto_reconnect = !target;
+                    s.notice = Some(format!("保存自动重连设置失败：{e}"));
+                }
+            }
+        },
+    );
+
     // 偏好：开机自启
     let autostart = switch_row(
         p,
@@ -1256,7 +1284,12 @@ fn overview(s: &AppState, p: Paint) -> El {
             .w_full()
             .gap(8.0)
             .child(section_label(p, "偏好设置"))
-            .child(card(p).padding(4.0).child(autostart)),
+            .child(
+                card(p)
+                    .padding(4.0)
+                    .child(auto_reconnect)
+                    .child(autostart),
+            ),
     );
 
     // 最近日志
