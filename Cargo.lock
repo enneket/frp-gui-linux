@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "frp-gui-linux"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "frpc-ctl",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "frpc-ctl"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "flate2",
