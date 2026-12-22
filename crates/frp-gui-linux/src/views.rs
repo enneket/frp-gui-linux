@@ -536,7 +536,7 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
             Some(if info.notes.trim().is_empty() {
                 "该版本未提供更新说明。".to_string()
             } else {
-                truncate_chars(info.notes.trim(), 400)
+                info.notes.trim().to_string()
             }),
             vec![
                 button(
@@ -665,19 +665,25 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
                 .wrap(),
         );
     if let Some(notes) = notes {
+        let style = update_notes_style(p);
+        let body = rune_kit::Markdown::new(notes)
+            .selectable(true)
+            .wrap_anywhere(true)
+            .on_link_tx(|_: &mut AppState, url, tx| {
+                let _ = tx.open_url(url);
+            })
+            .render(&style);
         panel = panel.child(
             col()
                 .w_full()
-                .padding(12.0)
+                .shrink()
+                .max_h(280.0)
                 .radius(10.0)
                 .fill(p.t.control_track)
-                .child(
-                    text(notes)
-                        .font(CAPTION)
-                        .color(p.t.text_secondary)
-                        .w_full()
-                        .wrap(),
-                ),
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(col().w_full().padding(12.0).child(body)),
         );
     }
     panel = panel.child(row().w_full().justify_end().gap(8.0).children(actions));
@@ -704,17 +710,28 @@ fn update_overlay(s: &AppState, p: Paint) -> Vec<El> {
     ]
 }
 
-/// 截断过长的更新说明，避免弹窗被撑高。
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (count, ch) in text.chars().enumerate() {
-        if count >= max_chars {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
+/// 更新说明的 Markdown 样式：贴合弹窗的紧凑字号与主题配色。
+fn update_notes_style(p: Paint) -> rune_kit::MarkdownStyle {
+    rune_kit::MarkdownStyle::neutral(p.dark)
+        .text(p.t.text_secondary)
+        .heading_color(p.t.text)
+        .muted(p.t.text_secondary)
+        .link(p.accent)
+        .inline_code_bg(p.t.card)
+        .code_block(p.t.card, p.t.card_border)
+        .body_font(CAPTION)
+        .heading_font(1, TextStyle::new(14.0, 600.0).lh(20.0))
+        .heading_font(2, TextStyle::new(13.0, 600.0).lh(19.0))
+        .heading_font(3, TextStyle::new(12.0, 600.0).lh(18.0))
+        .code_block_font(MONO)
+        .list(18.0, 2.0)
+        .paragraph_margin(0.0, 6.0)
+        .heading_margin(1, 8.0, 4.0)
+        .heading_margin(2, 8.0, 4.0)
+        .heading_margin(3, 6.0, 2.0)
+        .code_margin(6.0, 6.0)
+        .strong_weight(600.0)
+        .text_width(396.0)
 }
 
 // ---------- 顶层视图 ----------
