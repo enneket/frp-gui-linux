@@ -85,6 +85,9 @@ jobs:
           env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/frp-gui-linux --scene demo --snap /tmp/demo.png
           test -s /tmp/demo.png
 
+      - name: 无头界面回归
+        run: bash scripts/ui-regression.sh
+
       - name: 本地端到端验收
         env:
           FRP_BIN_DIR: /tmp/frp-e2e
@@ -97,5 +100,6 @@ jobs:
           name: screenshots
           path: |
             /tmp/demo.png
+            /tmp/frp-gui-linux-ui-regression.png
             /tmp/frp-gui-linux-e2e.png
           if-no-files-found: ignore
